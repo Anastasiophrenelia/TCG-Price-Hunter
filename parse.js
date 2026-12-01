@@ -57,9 +57,13 @@
     const cartBtn = r.querySelector('.fonticon-cart')?.closest('a, button');
     const restricted = !!cartBtn && !cartBtn.hasAttribute('data-id-amount') &&
       (cartBtn.classList.contains('btn-grey') || /restrei|restrict|eingeschr|restring|limitat|ne peux pas acheter|cannot (buy|purchase)|kannst .* nicht kaufen|no puedes comprar|non puoi acquistare/i.test(tip(cartBtn)));
+    // produits scellés (boosters, decks, boîtes…) : Cardmarket affiche le port de l'offre sous le prix -> on le garde tel quel
+    const shipIco = r.querySelector('.col-offer .fonticon-shipping-methods') || r.querySelector('.fonticon-shipping-methods');
+    const shipFix = shipIco ? parsePrice((shipIco.parentElement.querySelector('.ms-1') || shipIco.parentElement).textContent) : null;
     return {
       seller,
       aid,
+      ...(shipFix != null ? { ship: shipFix } : {}),
       price: parsePrice(priceEl && priceEl.textContent),
       qty: parseInt(r.querySelector('.amount-container .item-count')?.textContent, 10) || 1,
       country: locTip ? locTip.split(':').pop().trim() : '',

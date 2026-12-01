@@ -29,7 +29,29 @@
 
   // table = modes d'envoi officiels Cardmarket pour (pays du vendeur -> ton pays) :
   // [{name, tracked, maxValue, maxWeight, price, virtual}]
-  function shipping(n, value, tracked, S, table) {
+  // fix = port affiché par le vendeur sur l'offre (produits scellés : boosters, decks, boîtes…) : ce n'est pas une carte,
+  // Cardmarket donne directement le prix de l'envoi -> on le prend tel quel (au moins ce prix si la commande a aussi des cartes)
+  // Ce port affiché est l'envoi le moins cher pour ce produit (souvent un colis NON suivi, limité en valeur). Si la commande
+  // doit partir en suivi (valeur trop haute — articles + port —, vendeur « suivi obligatoire », ou « toujours suivi »),
+  // on prend l'envoi suivi officiel le moins cher d'un poids au moins égal (ex. Päckchen M 11,49 € -> DHL Paket 15,49 €).
+  function fixedShip(fix, value, tracked, table) {
+    const t0 = { cost: fix, name: 'Port du vendeur', fixed: true };
+    if (!table || !table.length) return t0;
+    const m = table.filter((x) => !x.virtual && Math.abs(x.price - fix) < 0.006).sort((a, b) => a.maxWeight - b.maxWeight)[0];
+    if (!m || m.tracked) return t0;
+    const need = tracked || value + fix > m.maxValue;
+    if (!need) return t0;
+    const t = table.filter((x) => !x.virtual && x.tracked && x.maxWeight >= m.maxWeight && value <= x.maxValue).sort((a, b) => a.price - b.price)[0];
+    return t && t.price > fix ? { cost: t.price, name: t.name, tracked: true } : t0;
+  }
+  function shipping(n, value, tracked, S, table, fix) {
+    fix = +fix || 0;
+    if (fix > 0) {
+      const f = fixedShip(fix, value, tracked || !!S.alwaysTracked, table);
+      if (n <= 0) return f;
+      const b = shipping(n, value, tracked, S, table);
+      return b.cost >= f.cost ? b : f;
+    }
     if (n <= 0) return { cost: 0, name: '' };
     tracked = tracked || !!S.alwaysTracked;
     if (table && table.length) {
@@ -71,7 +93,11 @@
   // Une « option » pour une carte = une façon de l'acheter : chez UN vendeur, ou répartie chez 2-3 vendeurs
   // (ex. 4 chez A + 3 chez B). Toutes les options sont dans le même calcul : le meilleur panier choisit parmi tout.
   // option = { seller (1er vendeur), sellers:[…], parts:[{seller, units, cost, picked}], cost, units, enough, picked }
+  // port affiché du vendeur (produits scellés) : fx = le plus cher, fxu = exemplaires concernés (pas comptés comme des cartes)
+  const fxOf = (picked) => picked.reduce((m, o) => Math.max(m, +o.ship || 0), 0);
+  const fxuOf = (picked) => picked.reduce((t, o) => t + (+o.ship > 0 ? (o.take || 1) : 0), 0);
   const mkOpt = (parts, qty) => {
+    parts.forEach((p) => { p.fx = fxOf(p.picked); p.fxu = fxuOf(p.picked); });
     const cost = parts.reduce((t, p) => t + p.cost, 0), units = parts.reduce((t, p) => t + p.units, 0);
     return { seller: parts[0].seller, sellers: parts.map((p) => p.seller), parts, cost, units, enough: units >= qty, picked: parts.flatMap((p) => p.picked), multi: parts.length > 1 };
   };
@@ -158,19 +184,27 @@
     return { L, sellerTracked, sellerTable, sellerCustoms };
   }
 
+  // plus gros port affiché parmi les produits scellés d'une commande (fm : prix -> nombre de lignes), avec des changements en plus
+  const fxMax = (fm, delta) => {
+    let m = 0;
+    if (fm) for (const [k, c] of fm) if (c + (delta && delta.get(k) || 0) > 0 && k > m) m = k;
+    if (delta) for (const [k, c] of delta) if (c > 0 && !(fm && fm.has(k)) && k > m) m = k;
+    return m;
+  };
   function makeState(P, S) {
-    const agg = new Map(); // seller -> {n, value}
-    const add = (seller, units, cost, sign) => {
-      const a = agg.get(seller) || { n: 0, value: 0 };
-      a.n += sign * units; a.value += sign * cost;
-      if (a.n <= 0) agg.delete(seller); else agg.set(seller, a);
+    const agg = new Map(); // seller -> {n (cartes), value, fm (ports affichés)}
+    const add = (seller, units, cost, sign, fx, fxu) => {
+      const a = agg.get(seller) || { n: 0, value: 0, fm: null };
+      a.n += sign * (units - (fxu || 0)); a.value += sign * cost;
+      if (fx > 0) { a.fm = a.fm || new Map(); const c = (a.fm.get(fx) || 0) + sign; if (c > 0) a.fm.set(fx, c); else a.fm.delete(fx); if (!a.fm.size) a.fm = null; }
+      if (a.n <= 0 && !a.fm) agg.delete(seller); else agg.set(seller, a);
     };
-    const addOpt = (o, sign) => o.parts.forEach((p) => add(p.seller, p.units, p.cost, sign));
-    const shipOnly = (seller, n, value) => shipping(n, value, !!P.sellerTracked.get(seller), S, P.sellerTable.get(seller)).cost;
+    const addOpt = (o, sign) => o.parts.forEach((p) => add(p.seller, p.units, p.cost, sign, p.fx, p.fxu));
+    const shipOnly = (seller, n, value, fx) => shipping(n, value, !!P.sellerTracked.get(seller), S, P.sellerTable.get(seller), fx).cost;
     // coût d'une commande en plus des cartes = port + douane éventuelle
-    const ship = (seller, n, value) => { const c = shipOnly(seller, n, value); return c + customs(value, c, P.sellerCustoms.get(seller)); };
-    const shipOf = (seller) => { const a = agg.get(seller); return a ? ship(seller, a.n, a.value) : 0; };
-    const split = (seller) => { const a = agg.get(seller); if (!a) return { ship: 0, duty: 0 }; const c = shipOnly(seller, a.n, a.value); return { ship: c, duty: customs(a.value, c, P.sellerCustoms.get(seller)) }; };
+    const ship = (seller, n, value, fx) => { if (n <= 0 && !(fx > 0)) return 0; const c = shipOnly(seller, n, value, fx); return c + customs(value, c, P.sellerCustoms.get(seller)); };
+    const shipOf = (seller) => { const a = agg.get(seller); return a ? ship(seller, a.n, a.value, fxMax(a.fm)) : 0; };
+    const split = (seller) => { const a = agg.get(seller); if (!a) return { ship: 0, duty: 0 }; const c = shipOnly(seller, a.n, a.value, fxMax(a.fm)); return { ship: c, duty: customs(a.value, c, P.sellerCustoms.get(seller)) }; };
     return { agg, add, addOpt, ship, shipOf, split };
   }
 
@@ -193,15 +227,20 @@
       const from = assign[i];
       if (from === to) return 0;
       const ch = new Map();
-      from.parts.forEach((p) => { const c = ch.get(p.seller) || { n: 0, v: 0 }; c.n -= p.units; c.v -= p.cost; ch.set(p.seller, c); });
-      to.parts.forEach((p) => { const c = ch.get(p.seller) || { n: 0, v: 0 }; c.n += p.units; c.v += p.cost; ch.set(p.seller, c); });
+      const upd = (p, sg) => {
+        const c = ch.get(p.seller) || { n: 0, v: 0, fd: null };
+        c.n += sg * (p.units - (p.fxu || 0)); c.v += sg * p.cost;
+        if (p.fx > 0) { c.fd = c.fd || new Map(); c.fd.set(p.fx, (c.fd.get(p.fx) || 0) + sg); }
+        ch.set(p.seller, c);
+      };
+      from.parts.forEach((p) => upd(p, -1));
+      to.parts.forEach((p) => upd(p, 1));
       let d = to.cost - from.cost;
       for (const [s, c] of ch) {
-        if (!c.n && Math.abs(c.v) < 1e-9) continue;
-        const a = st.agg.get(s) || { n: 0, value: 0 };
-        const before = a.n > 0 ? st.ship(s, a.n, a.value) : 0;
-        const n2 = a.n + c.n, v2 = a.value + c.v;
-        d += (n2 > 0 ? st.ship(s, n2, v2) : 0) - before;
+        if (!c.n && Math.abs(c.v) < 1e-9 && !c.fd) continue;
+        const a = st.agg.get(s) || { n: 0, value: 0, fm: null };
+        const before = st.ship(s, a.n, a.value, fxMax(a.fm));
+        d += st.ship(s, a.n + c.n, a.value + c.v, fxMax(a.fm, c.fd)) - before;
       }
       return d;
     };
@@ -360,22 +399,22 @@
       const o = best.assign[i];
       if (!o) return;
       o.parts.forEach((p) => {
-        if (!orders.has(p.seller)) orders.set(p.seller, { seller: p.seller, lines: [], items: 0, n: 0 });
+        if (!orders.has(p.seller)) orders.set(p.seller, { seller: p.seller, lines: [], items: 0, n: 0, nc: 0, fix: 0 });
         const ord = orders.get(p.seller);
         const opt = { seller: p.seller, cost: p.cost, units: p.units, picked: p.picked, enough: o.enough };
         ord.lines.push({ line: l, opt, missing: o.enough || o.parts.length > 1 ? 0 : l.qty - o.units, part: o.parts.length > 1 });
-        ord.items += p.cost; ord.n += p.units;
+        ord.items += p.cost; ord.n += p.units; ord.nc += p.units - (p.fxu || 0); ord.fix = Math.max(ord.fix, p.fx || 0);
       });
     });
     const orderList = [...orders.values()].map((o) => {
       const tracked = !!P.sellerTracked.get(o.seller);
-      const sh = shipping(o.n, o.items, tracked, S, P.sellerTable.get(o.seller));
+      const sh = shipping(o.nc, o.items, tracked, S, P.sellerTable.get(o.seller), o.fix);
       const duty = customs(o.items, sh.cost, P.sellerCustoms.get(o.seller));
-      return { ...o, tracked, ship: sh.cost, shipName: sh.name, duty, total: o.items + sh.cost + duty };
+      return { ...o, tracked, ship: sh.cost, shipName: sh.name, fixed: !!sh.fixed, duty, total: o.items + sh.cost + duty };
     }).sort((a, b) => b.lines.length - a.lines.length || a.total - b.total);
 
     // Regroupements vérifiés : pour chaque commande, peut-on tout envoyer chez un autre vendeur du panier ? (et pourquoi c'est plus cher)
-    const orderCost = (seller, n, value) => { const sh = shipping(n, value, !!P.sellerTracked.get(seller), S, P.sellerTable.get(seller)); return { sh, duty: customs(value, sh.cost, P.sellerCustoms.get(seller)) }; };
+    const orderCost = (seller, n, value, fix) => { const sh = shipping(n, value, !!P.sellerTracked.get(seller), S, P.sellerTable.get(seller), fix); return { sh, duty: customs(value, sh.cost, P.sellerCustoms.get(seller)) }; };
     for (const a of orderList) {
       if (a.lines.some((x) => x.part)) continue;
       let note = null;
@@ -384,7 +423,8 @@
         const opts = a.lines.map((x) => x.line.options.find((o) => !o.multi && o.seller === b.seller));
         if (opts.some((o) => !o)) continue;
         const addItems = opts.reduce((t, o) => t + o.cost, 0), addN = opts.reduce((t, o) => t + o.units, 0);
-        const m = orderCost(b.seller, b.n + addN, b.items + addItems);
+        const addNc = opts.reduce((t, o) => t + o.units - (o.parts[0].fxu || 0), 0), addFx = opts.reduce((m, o) => Math.max(m, o.parts[0].fx || 0), 0);
+        const m = orderCost(b.seller, b.nc + addNc, b.items + addItems, Math.max(b.fix, addFx));
         const merged = b.items + addItems + m.sh.cost + m.duty;
         const extra = merged - (a.total + b.total);
         if (extra > -1e-9 && (!note || extra < note.extra)) note = { into: b.seller, extra, n: b.n + addN, shipName: m.sh.name, ship: m.sh.cost };
@@ -413,12 +453,12 @@
     const map = new Map();
     P.L.forEach((l) => l.options.forEach((o) => {
       if (o.multi) return;
-      if (!map.has(o.seller)) map.set(o.seller, { seller: o.seller, covered: 0, items: 0, n: 0 });
+      if (!map.has(o.seller)) map.set(o.seller, { seller: o.seller, covered: 0, items: 0, n: 0, nc: 0, fix: 0 });
       const t = map.get(o.seller);
-      t.covered++; t.items += o.cost; t.n += o.units;
+      t.covered++; t.items += o.cost; t.n += o.units; t.nc += o.units - (o.parts[0].fxu || 0); t.fix = Math.max(t.fix, o.parts[0].fx || 0);
     }));
     return [...map.values()].map((t) => {
-      const sh = shipping(t.n, t.items, !!P.sellerTracked.get(t.seller), S, P.sellerTable.get(t.seller));
+      const sh = shipping(t.nc, t.items, !!P.sellerTracked.get(t.seller), S, P.sellerTable.get(t.seller), t.fix);
       const duty = customs(t.items, sh.cost, P.sellerCustoms.get(t.seller));
       return { ...t, ship: sh.cost, shipName: sh.name, duty, total: t.items + sh.cost + duty, tracked: !!P.sellerTracked.get(t.seller) };
     }).sort((a, b) => b.covered - a.covered || a.total - b.total).slice(0, 30);

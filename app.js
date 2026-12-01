@@ -205,7 +205,7 @@ function filteredOffers(it, langs = cardLangs(it)) {
   return all.filter((o) =>
     inFrance(o) &&
     (!langs.length || langs.includes(langOf(o))) &&
-    (!minC || (COND_RANK[o.cond] || 9) <= COND_RANK[minC]) &&
+    (!minC || !o.cond || (COND_RANK[o.cond] || 9) <= COND_RANK[minC]) && // produits scellés : pas d'état
     (RATING_RANK[o.rating] || 0) >= (+settings.minRating || 0) &&
     !blocked[o.seller] &&
     !o.restricted &&                       // offre restreinte par le vendeur : impossible à acheter
@@ -235,6 +235,8 @@ const LAUNCH_STEP = 300; // (pour l'estimation)
 // → les 50 premières suffisent presque toujours = 1 seule requête par carte
 const CM_LANG_ID = { Anglais: 1, Français: 2, Allemand: 3, Espagnol: 4, Italien: 5, 'Chinois-S': 6, Japonais: 7, Portugais: 8, Russe: 9, Coréen: 10, 'Chinois-T': 11 };
 // filtres de la colonne de gauche de Cardmarket, testés : sellerCountry=7,1,17 (plusieurs pays), sellerReputation=1 (Extraordinaire) … 5 (Mauvais)
+// produit scellé (booster, deck, boîte, display…) : page « Products » qui n'est pas une carte à l'unité
+const isSealed = (it) => /\/Products\//.test(it?.url || '') && !/\/Products\/Singles\//.test(it?.url || '');
 function scanQuery(it) {
   const q = new URLSearchParams();
   const sc = settings.sellerCountries;
@@ -244,7 +246,7 @@ function scanQuery(it) {
   const langs = (scanLangOverride || cardLangs(it)).map((l) => CM_LANG_ID[l]).filter(Boolean).sort((a, b) => a - b);
   if (langs.length) q.set('language', langs.join(','));
   const c = cardCond(it);
-  if (c && COND_RANK[c] > 1) q.set('minCondition', COND_RANK[c]);
+  if (c && COND_RANK[c] > 1 && !isSealed(it)) q.set('minCondition', COND_RANK[c]); // produits scellés : pas d'état
   if (it.foil && isMagic(it)) q.set('isFoil', it.foil); // Magic : filtre foil de Cardmarket
   return q.toString().replace(/%2C/g, ',');
 }
@@ -1082,19 +1084,31 @@ async function cleanCart(pre = false) {
     end('⚠ ' + esc(e.message === 'stop' ? T('arrêté') : e.message));
   }
 }
+// commande prévue chez un vendeur : cartes (n), valeur, ports affichés des produits scellés (fm : prix -> nombre d'articles)
+// (boosters, decks, boîtes… : Cardmarket affiche le port de l'offre, ce n'est pas une carte -> pas compté dans le poids)
+const planAddTo = (map, seller, n, value, ship) => {
+  const a = map.get(seller) || { n: 0, value: 0, fm: new Map() };
+  const sg = n < 0 ? -1 : 1;
+  if (+ship > 0) a.fm.set(+ship, (a.fm.get(+ship) || 0) + sg); else a.n += n;
+  a.value = Math.max(0, a.value + value);
+  map.set(seller, a);
+};
+const planFix = (a) => (a && a.fm ? [...a.fm].reduce((m, [k, c]) => (c > 0 && k > m ? k : m), 0) : 0);
+// port + douane d'une commande (cartes n, valeur, port affiché le plus cher fix)
+const orderSend = (seller, n, value, fix, country, tracked) => {
+  if (n <= 0 && !(fix > 0)) return 0;
+  const S = { ...Optimizer.DEFAULTS, ...settings };
+  const sh = Optimizer.shipping(n, value, tracked, S, shipTableFor(country), fix).cost;
+  return sh + Optimizer.customs(value, sh, customsFor(country));
+};
 // Pour chaque carte refusée : la meilleure autre offre DÉJÀ scannée (pas de re-scan), port en plus compris, et l'écart de prix
 function cartAlternatives() {
   if (!lastResult || !lastCartFailed.length) return { list: [], extra: 0, n: 0 };
-  const S = { ...Optimizer.DEFAULTS, ...settings };
   const bad = new Set(lastCartFailed.map((f) => String(f.aid)));
   const country = {};
   for (const l of lastResult.lines) for (const o of l.offers) if (o.country && !country[o.seller]) country[o.seller] = o.country;
-  const agg = new Map(lastResult.r.orders.map((o) => [o.seller, { n: o.n, value: o.items, tracked: !!o.tracked }]));
-  const cost = (seller, n, value, tracked) => {
-    if (n <= 0) return 0;
-    const c = country[seller], sh = Optimizer.shipping(n, value, tracked, S, shipTableFor(c)).cost;
-    return sh + Optimizer.customs(value, sh, customsFor(c));
-  };
+  const agg = new Map(lastResult.r.orders.map((o) => [o.seller, { n: o.nc != null ? o.nc : o.n, value: o.items, tracked: !!o.tracked, fix: o.fix || 0 }]));
+  const cost = (seller, n, value, tracked, fix) => orderSend(seller, n, value, fix, country[seller], tracked);
   const out = [];
   const seenCard = new Set();
   for (const f0 of lastCartFailed) {
@@ -1109,12 +1123,12 @@ function cartAlternatives() {
     let best = null;
     if (it) for (const o of filteredOffers(it).filter((o) => o.aid && !bad.has(String(o.aid)) && (o.qty || 1) >= f.take).sort((x, y) => x.price - y.price).slice(0, 60)) {
       country[o.seller] = country[o.seller] || o.country;
-      const a = agg.get(o.seller) || { n: 0, value: 0, tracked: !!settings.alwaysTracked };
-      const add = o.price * f.take;
-      const c = add + cost(o.seller, a.n + f.take, a.value + add, a.tracked) - cost(o.seller, a.n, a.value, a.tracked);
+      const a = agg.get(o.seller) || { n: 0, value: 0, tracked: !!settings.alwaysTracked, fix: 0 };
+      const add = o.price * f.take, sf = +o.ship || 0;
+      const c = add + cost(o.seller, a.n + (sf ? 0 : f.take), a.value + add, a.tracked, Math.max(a.fix, sf)) - cost(o.seller, a.n, a.value, a.tracked, a.fix);
       if (!best || c < best.c - 1e-9) best = { o, c, add };
     }
-    if (best) { const a = agg.get(best.o.seller) || { n: 0, value: 0, tracked: !!settings.alwaysTracked }; agg.set(best.o.seller, { ...a, n: a.n + f.take, value: a.value + best.add }); }
+    if (best) { const a = agg.get(best.o.seller) || { n: 0, value: 0, tracked: !!settings.alwaysTracked, fix: 0 }, sf = +best.o.ship || 0; agg.set(best.o.seller, { ...a, n: a.n + (sf ? 0 : f.take), value: a.value + best.add, fix: Math.max(a.fix, sf) }); }
     out.push({ f, alt: best ? best.o : null, extra: best ? Math.round((best.c - f.price * f.take) * 100) / 100 : null });
   }
   const ok = out.filter((x) => x.alt);
@@ -1125,7 +1139,7 @@ async function addToCart(orders, preset, mode) {
   let items = preset ? preset.slice() : [];
   const allItems = items; // (avant le tri « déjà dans le panier »)
   if (!preset) orders.forEach((o) => o.lines.forEach(({ line, opt }) => opt.picked.forEach((p) =>
-    items.push({ id: line.id, aid: p.aid, take: p.take, price: p.price, name: line.name, seller: o.seller, url: line.url }))));
+    items.push({ id: line.id, aid: p.aid, take: p.take, price: p.price, name: line.name, seller: o.seller, url: line.url, ...(p.ship ? { ship: p.ship } : {}) }))));
   if (!items.length) return;
   allItems.splice(0, allItems.length, ...items);
   const baseTotal = lastResult ? lastResult.r.total : 0; // total du meilleur panier au moment de l'ajout
@@ -1169,14 +1183,9 @@ async function addToCart(orders, preset, mode) {
   const country = {};
   for (const id of Object.keys(scans)) for (const o of scans[id].offers || []) if (o.country && !country[o.seller]) country[o.seller] = o.country;
   const plan = new Map(); // ce qui partira chez chaque vendeur (pour calculer le port en plus d'une offre de remplacement)
-  const planAdd = (seller, n, value) => { const a = plan.get(seller) || { n: 0, value: 0 }; plan.set(seller, { n: a.n + n, value: Math.max(0, a.value + value) }); };
-  items.forEach((it) => planAdd(it.seller, it.take, it.take * it.price));
-  const S = { ...Optimizer.DEFAULTS, ...settings };
-  const sendCost = (seller, n, value) => {
-    if (n <= 0) return 0;
-    const c = country[seller], sh = Optimizer.shipping(n, value, !!settings.alwaysTracked, S, shipTableFor(c)).cost;
-    return sh + Optimizer.customs(value, sh, customsFor(c));
-  };
+  const planAdd = (seller, n, value, ship) => planAddTo(plan, seller, n, value, ship);
+  items.forEach((it) => planAdd(it.seller, it.take, it.take * it.price, it.ship));
+  const sendCost = (seller, n, value, fix) => orderSend(seller, n, value, fix, country[seller], !!settings.alwaysTracked);
   const tryAdd = async (it) => { // une demande d'ajout ; renvoie '' si c'est bon, sinon la raison du refus
     const [, lang, g] = new URL(ORIGIN + it.url).pathname.split('/');
     for (let tries = 0; ; tries++) {
@@ -1211,7 +1220,7 @@ async function addToCart(orders, preset, mode) {
   // remplace une offre refusée : jusqu'à 3 essais, les offres fraîches d'abord, puis celles du scan
   const replace = async (it, why) => {
     dead.add(String(it.aid));
-    planAdd(it.seller, -it.take, -it.take * it.price);
+    planAdd(it.seller, -it.take, -it.take * it.price, it.ship);
     if (sellerLimit(why)) blockedSellers.add(it.seller); // « montant maximum de copies que ce vendeur vend à la fois » : ce vendeur est exclu
     else if (/maximum|limite|limit/i.test(why)) return null; // (« valeur maximum » : souvent déjà dans ton panier — vérifié à la fin)
     let freshKeys = null;
@@ -1222,15 +1231,15 @@ async function addToCart(orders, preset, mode) {
       const cand = filteredOffers(list[it.id] || { id: it.id }).filter((o) => o.aid && !dead.has(String(o.aid)) && !blockedSellers.has(o.seller) && (o.qty || 1) >= it.take);
       let best = null;
       for (const o of cand) {
-        const a = plan.get(o.seller) || { n: 0, value: 0 }, add = o.price * it.take;
-        const c = add + sendCost(o.seller, a.n + it.take, a.value + add) - sendCost(o.seller, a.n, a.value) + (freshKeys.has(String(o.aid)) ? 0 : 0.001); // à prix égal : l'offre vue à l'instant
+        const a = plan.get(o.seller) || { n: 0, value: 0, fm: new Map() }, add = o.price * it.take, sf = +o.ship || 0, f0 = planFix(a);
+        const c = add + sendCost(o.seller, a.n + (sf ? 0 : it.take), a.value + add, Math.max(f0, sf)) - sendCost(o.seller, a.n, a.value, f0) + (freshKeys.has(String(o.aid)) ? 0 : 0.001); // à prix égal : l'offre vue à l'instant
         if (!best || c < best.c) best = { o, c };
       }
       if (!best) return null;
-      const alt = { ...it, aid: best.o.aid, price: best.o.price, seller: best.o.seller };
+      const alt = { ...it, aid: best.o.aid, price: best.o.price, seller: best.o.seller, ship: +best.o.ship || 0 };
       const err = await tryAdd(alt);
       if (!err) {
-        planAdd(alt.seller, alt.take, alt.take * alt.price);
+        planAdd(alt.seller, alt.take, alt.take * alt.price, alt.ship);
         const extra = Math.round((best.c - it.take * it.price) * 100) / 100;
         replaced.push({ name: it.name, from: it.seller, to: alt.seller, extra, item: alt });
         logAction(`Remplacée tout de suite : ${it.name} — ${it.seller} → ${alt.seller} (${euro(alt.price)}, écart ${extra >= 0 ? '+' : ''}${euro(extra)})`);
@@ -1858,7 +1867,9 @@ async function importWizardOffers(rd) {
     const country = ((locEl && (locEl.getAttribute('aria-label') || locEl.getAttribute('data-bs-original-title'))) || '').split(':').pop().trim();
     const rating = ((card.querySelector('[class*="fonticon-seller-rating-"]')?.className || '').match(/fonticon-seller-rating-([a-z-]+)/) || [])[1] || '';
     const tracked = tips.some((t) => /suivi est obligatoire|tracked shipping is (required|mandatory)|versand.*pflicht|seguimiento.*obligatori|tracciat.*obbligator/i.test(t)) ? 1 : 0;
-    for (const tr of card.querySelectorAll('table tbody tr')) {
+    const trs = card.querySelectorAll('table tbody tr');
+    const orderShip = parseEuro([...card.querySelectorAll('dl dd')][2]?.textContent || ''); // port de cette commande (calculé par Cardmarket)
+    for (const tr of trs) {
       const td = tr.querySelectorAll('td');
       const pid = ((tr.querySelector('.thumbnail-icon')?.getAttribute('data-bs-title') || '').match(/\/(\d+)\/\d+\.(?:jpg|png|webp)/i) || [])[1];
       const id = pid && byProduct[pid];
@@ -1868,8 +1879,15 @@ async function importWizardOffers(rd) {
       const extra = rowTips.filter((t) => /^(Foil|Signed|Signé|Altered|Altéré|Playset)$/i.test(t)).join(', ');
       const price = parseEuro(td[td.length - 1]?.textContent || '');
       if (!isFinite(price)) continue;
-      (add[id] = add[id] || []).push({ seller, aid: tr.querySelector('[data-id-article]')?.getAttribute('data-id-article') || '', price, qty: parseInt(td[2]?.textContent, 10) || 1,
-        country, cond: tr.querySelector('.article-condition .badge')?.textContent.trim() || '', lang, extra, rating, sales: 0, tracked, restricted: 0, wiz: 1 });
+      const aid = tr.querySelector('[data-id-article]')?.getAttribute('data-id-article') || '';
+      // produit scellé : port affiché de l'offre (déjà vu au scan chez ce vendeur, sinon le port de la commande si elle n'a que cet article)
+      let ship = 0;
+      if (isSealed(list[id])) {
+        const seen = (scans[id].offers || []).find((o) => (aid && String(o.aid) === aid) || o.seller === seller);
+        ship = +(seen && seen.ship) || (trs.length === 1 && isFinite(orderShip) ? orderShip : 0);
+      }
+      (add[id] = add[id] || []).push({ seller, aid, price, qty: parseInt(td[2]?.textContent, 10) || 1,
+        country, cond: tr.querySelector('.article-condition .badge')?.textContent.trim() || '', lang, extra, rating, sales: 0, tracked, restricted: 0, wiz: 1, ...(ship > 0 ? { ship } : {}) });
     }
   }
   let n = 0;
@@ -2426,7 +2444,7 @@ function renderBest() {
       <div class="oh" data-toggle>
         <span class="chev">▾</span>
         <div><div class="who">${(() => { const c = countryId(o.lines[0]?.opt.picked[0]?.country || ''); return c ? `<span class="flag" title="${esc(cLabel(c, countryName(c)))}">${flagOf(c)}</span> ` : ''; })()}<a href="${esc(sellerUrl(o.seller, game))}" target="_blank">${esc(o.seller)}</a></div>
-          <div class="tags"><span class="tag">${TP(`${o.n} carte${o.n > 1 ? 's' : ''}`, '{n} carte(s)', { n: o.n })}</span><span class="tag ok">${esc(o.shipName)} ${euro(o.ship)}</span>${o.tracked ? '<span class="tag warn">envoi suivi seulement</span>' : ''}${o.duty > 0.004 ? `<span class="tag warn" title="${esc(T('Vendeur hors de ta zone douanière : TVA à l\'import + droit de douane / frais de dédouanement (estimation)'))}">${esc(TF('douane ≈ {a}', { a: euro(o.duty) }))}</span>` : ''}</div></div>
+          <div class="tags"><span class="tag">${TP(`${o.n} carte${o.n > 1 ? 's' : ''}`, '{n} carte(s)', { n: o.n })}</span><span class="tag ok"${o.fixed ? ` title="${esc(T('Port indiqué par le vendeur sur l\'offre (produit scellé : booster, deck, boîte…)'))}"` : ''}>${esc(o.fixed ? T('Port du vendeur') : o.shipName)} ${euro(o.ship)}</span>${o.tracked ? '<span class="tag warn">envoi suivi seulement</span>' : ''}${o.duty > 0.004 ? `<span class="tag warn" title="${esc(T('Vendeur hors de ta zone douanière : TVA à l\'import + droit de douane / frais de dédouanement (estimation)'))}">${esc(TF('douane ≈ {a}', { a: euro(o.duty) }))}</span>` : ''}</div></div>
         <div class="tot"><b>${euro(o.total)}</b><span>${euro(o.items)} + port ${euro(o.ship)}${o.duty > 0.004 ? ` + ${esc(T('douane'))} ${euro(o.duty)}` : ''}</span></div>
         <button class="btn ghost sm" data-cart="${esc(o.seller)}" title="Ajouter seulement cette commande au panier Cardmarket">🛒 Ajouter</button>
       </div>
@@ -3081,6 +3099,10 @@ const WN_13 = [
 ];
 // Historique complet : toutes les nouveautés, version par version (la plus récente en haut)
 const CHANGELOG = [
+  ['1.42', [
+    ['📦 Port des produits scellés', "Boosters, decks, boîtes… : le port affiché par le vendeur sous le prix est maintenant pris en compte au scan, dans le meilleur panier, l'ajout au panier et la comparaison avec Cardmarket (au lieu des tarifs des cartes). Si la commande doit partir en envoi suivi, c'est le colis suivi équivalent qui est compté."],
+    ['🛠 État minimum', "Les produits scellés n'ont pas d'état : ils ne sont plus écartés par le filtre d'état minimum."],
+  ]],
   ['1.41', [
     ['✨ Foil (Magic)', "Pour les cartes Magic qui existent en foil : choisis « foil ou non », « sans foil » ou « foil seulement ». Le filtre foil actif sur la page Cardmarket est repris quand tu ajoutes la carte."],
     ['🃏 Bonne édition Magic', "Import MTGGoldfish : l'édition de chaque carte (par ex. Invasion ou The List) est reprise en mode « deck identique »."],

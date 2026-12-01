@@ -78,10 +78,15 @@
     for (const card of doc.querySelectorAll('.detailed-result-card')) {
       const dds = [...card.querySelectorAll('dl dd')].map((x) => x.textContent.trim());
       const value = num(dds[1]), ship = num(dds[2]);
-      const n = [...card.querySelectorAll('table tbody tr')].reduce((a, tr) => a + (parseInt(tr.children[2]?.textContent, 10) || 1), 0) || num(dds[0]) || 1;
+      // produits scellés (boosters, decks, boîtes…) : ce ne sont pas des cartes, Cardmarket compte déjà le port du vendeur
+      const rows = [...card.querySelectorAll('table tbody tr')];
+      const sealed = (tr) => { const h = tr.querySelector('a[href*="/Products/"]')?.getAttribute('href') || ''; return !!h && !/\/Products\/Singles\//.test(h); };
+      const qtyOf = (tr) => parseInt(tr.children[2]?.textContent, 10) || 1;
+      const nSealed = rows.filter(sealed).length;
+      const n = rows.filter((tr) => !sealed(tr)).reduce((a, tr) => a + qtyOf(tr), 0) || (nSealed ? 0 : num(dds[0]) || 1);
       const cid = countryOf(card);
       let tShip = ship;
-      if (!mandatory(card)) {
+      if (!mandatory(card) && n > 0) {
         let table = null;
         try { table = cid ? await getTable(cid) : null; } catch {}
         tShip = trackedShip(n, value, ship, table);
