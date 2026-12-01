@@ -23,6 +23,8 @@ function note1015() {
   saveSettings();
 }
 const freq1015 = () => (settings.hits1015 || []).filter((d) => Date.now() - d < 7 * 864e5).length;
+const VPN_WARN = () => T("⚠ VPN ou 4G/5G : tu ne peux pas utiliser l'extension. Cardmarket bloque les connexions en VPN ou en 4G/5G qui chargent trop de pages (leur adresse IP est partagée avec beaucoup d'autres personnes) : tu auras une erreur 1015, et le site te sera bloqué 20 à 40 minutes. Utilise ta connexion Wi-Fi ou fixe, sans VPN.");
+const VPN_SHORT = () => T("Tu es en VPN ou en 4G/5G ? C'est sans doute la cause : passe en Wi-Fi ou en connexion fixe, sans VPN.");
 const warn1015Text = () => TF('⚠ {n} erreur(s) 1015 ces 7 derniers jours : Cardmarket limite sans doute le nombre de pages que ton compte peut charger. Tant que cette limite est là, l\'extension ne pourra pas scanner normalement avec ce compte.', { n: freq1015() });
 const rateFactor = () => Math.min(1.6, maxPerMin() / MAX_PER_MIN);
 const SCAN_TIMEOUT = 180000;  // une carte qui met plus de 3 min = échec
@@ -493,6 +495,7 @@ async function request(url, form, slow = false) {
         job.stopReason = is1015 ? T('Cardmarket t\'a bloqué pour trop de requêtes (erreur 1015) : scan arrêté. Les cartes déjà scannées sont gardées, relance le reste plus tard.')
           : T('Cardmarket freine (trop de requêtes) : scan arrêté. Les cartes déjà scannées sont gardées, relance le reste plus tard.');
         if (is1015 && freq1015() >= 1) job.stopReason += ' ' + warn1015Text();
+        if (is1015) job.stopReason += ' ' + VPN_SHORT();
         job.queue.length = 0; job.active = false;
       }
       throw new Error('stop');
@@ -848,6 +851,7 @@ function renderProgress() {
         <b>Raison :</b> trop de requêtes en peu de temps (protection anti-robot Cloudflare de ${CM_LINK}).<br>
         <b>Pendant la pause :</b> ne recharge pas ${CM_LINK}, ça peut prolonger le blocage. Tu peux continuer à regarder tes cartes et calculer le panier avec ce qui est déjà scanné.<br>
         <b>${esc(warn1015Text())}</b><br>
+        ${esc(VPN_SHORT())}<br>
         <a href="https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/error-1015/" target="_blank">En savoir plus sur l'erreur 1015 (Cloudflare)</a>`, key);
     } else {
       banner(`⏸ ${job.pauseReason || 'Cardmarket freine'}. Pause de ${fmtDur(wait)} (reprise vers ${back}), le scan repart tout seul. Les requêtes seront ensuite plus espacées.`, key);
@@ -2639,7 +2643,10 @@ try { chrome.permissions.onAdded?.addListener(() => checkHostAccess()); chrome.p
 
 function banner(t, key) { showBanner(t ? esc(t).replace(/\bCardmarket\b/g, CM_LINK).replace(/\n/g, '<br>') : null, key); }
 function bannerHtml(h, key) { showBanner(h, key); } // (texte écrit par l'extension seulement)
-$('bannerClose').addEventListener('click', () => { closedKey = bannerKey; $('banner').hidden = true; });
+$('bannerClose').addEventListener('click', () => { if (bannerKey === 'vpn') { settings.vpnSeen = 1; saveSettings(); } closedKey = bannerKey; $('banner').hidden = true; });
+// avertissement VPN / 4G : montré une fois (✕ ou « Compris » pour ne plus le voir ; il reste écrit dans les Réglages)
+$('bannerMsg').addEventListener('click', (e) => { if (e.target.closest('[data-vpnok]')) { settings.vpnSeen = 1; saveSettings(); showBanner(null); } });
+function showVpnWarn() { if (!settings.vpnSeen && !bannerKey) bannerHtml(`${esc(VPN_WARN())} <button class="btn sm" data-vpnok>${esc(T('Compris'))}</button>`, 'vpn'); }
 
 // ---------- Événements ----------
 document.querySelectorAll('.nav').forEach((b) => b.addEventListener('click', () => switchView(b.dataset.view)));
@@ -3052,7 +3059,7 @@ $('exportReqLog').addEventListener('click', exportReqLog);
 $('cpStop').addEventListener('click', () => $('stopBtn').click());
 $('clearReqLog').addEventListener('click', () => { reqLog = []; chrome.storage.local.set({ cmReqLog: [] }); $('nReqLog').textContent = 0; });
 
-loadAll().then(() => { applyTheme(); startI18n(); renderAll(); decorateBg(); refreshEurope(); checkHostAccess(); const vt = $('verTag'); if (vt) { vt.title = T('Voir les nouveautés') + ' · ' + BUILD; vt.classList.toggle('new', settings.seenVersion !== appVersion); } if (!settings.tutoDone && typeof showTuto === 'function') setTimeout(() => showTuto(0), 400); });
+loadAll().then(() => { applyTheme(); startI18n(); renderAll(); decorateBg(); refreshEurope(); checkHostAccess(); checkUpdate(); showVpnWarn(); const vt = $('verTag'); if (vt) { vt.title = T('Voir les nouveautés') + ' · ' + BUILD; vt.classList.toggle('new', settings.seenVersion !== appVersion); } if (!settings.tutoDone && typeof showTuto === 'function') setTimeout(() => showTuto(0), 400); });
 
 // numéro de version affiché sous le logo (BETA tant que la version n'est pas validée)
 // ---------- Choix du site (pour l'instant : Cardmarket ; d'autres sites viendront) ----------
@@ -3099,6 +3106,10 @@ const WN_13 = [
 ];
 // Historique complet : toutes les nouveautés, version par version (la plus récente en haut)
 const CHANGELOG = [
+  ['1.43', [
+    ['⚠ VPN et 4G/5G', "Avertissement : en VPN ou en 4G/5G, Cardmarket bloque vite (erreur 1015, site bloqué 20 à 40 minutes). Il s'affiche une fois au lancement et reste écrit dans les Réglages."],
+    ['🆕 Nouvelle version', "Quand une nouvelle version sort sur GitHub, « 🆕 disponible » s'affiche sous le numéro de version, en bas à gauche. Un clic explique comment l'avoir selon ton navigateur : Firefox (mise à jour automatique, ou tout de suite), Chrome (depuis GitHub) ou Edge (validation de Microsoft, ou GitHub sans attendre)."],
+  ]],
   ['1.42', [
     ['📦 Port des produits scellés', "Boosters, decks, boîtes… : le port affiché par le vendeur sous le prix est maintenant pris en compte au scan, dans le meilleur panier, l'ajout au panier et la comparaison avec Cardmarket (au lieu des tarifs des cartes). Si la commande doit partir en envoi suivi, c'est le colis suivi équivalent qui est compté."],
     ['🛠 État minimum', "Les produits scellés n'ont pas d'état : ils ne sont plus écartés par le filtre d'état minimum."],
@@ -3174,6 +3185,108 @@ function showWhatsNew() {
   back.querySelector('.wn .btn').focus(); back.querySelector('.wn').scrollTop = 0;
   if (settings.seenVersion !== appVersion) { settings.seenVersion = appVersion; saveSettings(); }
   $('verTag').classList.remove('new');
+}
+// ===== Nouvelle version : la dernière version publiée sur GitHub, et comment l'avoir selon le navigateur =====
+// Firefox : la version d'addons.mozilla.org est lue aussi (Mozilla peut encore être en train de la vérifier).
+// Edge : la boutique ne donne pas sa version à l'extension -> on indique le délai de validation de Microsoft (jusqu'à 7 jours ouvrés).
+const GH_REPO = 'Anastasiophrenelia/TCG-Price-Hunter';
+const verNum = (v) => parseFloat(String(v || '').replace(/^v/i, '')) || 0; // 1.3 < 1.31 < 1.4 (= 1.40) < 1.42
+const BROWSER = /Firefox\//.test(navigator.userAgent) ? 'firefox' : /Edg\//.test(navigator.userAgent) ? 'edge' : 'chrome';
+let installType = '';
+async function checkUpdate(force) {
+  try { const me = await (globalThis.browser || globalThis.chrome).management?.getSelf?.(); installType = (me && me.installType) || ''; } catch {}
+  const u = settings.upd || {};
+  if (force || !u.date || Date.now() - u.date > 6 * 3600e3) {
+    try {
+      const r = await fetch(`https://api.github.com/repos/${GH_REPO}/releases/latest`, { cache: 'no-store' });
+      if (r.ok) {
+        const j = await r.json();
+        const nu = { date: Date.now(), latest: String(j.tag_name || '').replace(/^v/i, ''), published: Date.parse(j.published_at) || 0 };
+        if (BROWSER === 'firefox') {
+          try { const a = await (await fetch('https://addons.mozilla.org/api/v5/addons/addon/tcg-price-hunter-cardmarket/', { cache: 'no-store' })).json(); nu.amo = (a.current_version && a.current_version.version) || ''; } catch {}
+        }
+        settings.upd = nu; saveSettings();
+      }
+    } catch {}
+  }
+  showUpdTag();
+  return settings.upd || {};
+}
+const updAvailable = () => { const u = settings.upd; return !!(u && u.latest && verNum(u.latest) > verNum(appVersion)); };
+function showUpdTag() {
+  const t = $('updTag');
+  if (!t) return;
+  t.hidden = !updAvailable();
+  if (t.hidden) return;
+  t.textContent = TF('🆕 v{v} disponible', { v: settings.upd.latest });
+  t.title = T('Comment avoir la nouvelle version');
+  if (!t.dataset.on) {
+    t.dataset.on = 1;
+    t.addEventListener('click', showUpdate);
+    t.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showUpdate(); } });
+  }
+}
+// adresses internes du navigateur (about:addons, edge://extensions…) : cliquables. Une page web ne peut pas les ouvrir,
+// l'extension si (Chrome, Edge). Firefox l'interdit pour about:addons / about:debugging -> l'adresse est copiée à la place.
+const INTERNAL_RE = /\b(about:addons|about:debugging|edge:\/\/extensions|chrome:\/\/extensions)\b/g;
+const linkInternal = (html) => html.replace(INTERNAL_RE, (u) => `<a href="#" class="intlink" data-open="${u}" title="${esc(BROWSER === 'firefox' ? T('Cliquer pour copier l\'adresse') : T('Cliquer pour ouvrir'))}">${u}</a>`);
+async function openInternal(url, el) {
+  if (BROWSER !== 'firefox') { try { await chrome.tabs.create({ url }); return; } catch {} }
+  let ok = false;
+  try { await navigator.clipboard.writeText(url); ok = true; } catch {}
+  const tip = document.createElement('span');
+  tip.className = 'intcopied';
+  tip.textContent = ok ? TF('Adresse copiée : colle-la dans la barre d\'adresse ({u})', { u: url }) : TF('Tape {u} dans la barre d\'adresse', { u: url });
+  el.after(tip); setTimeout(() => tip.remove(), 5000);
+}
+document.addEventListener('click', (e) => { const a = e.target.closest('a[data-open]'); if (!a) return; e.preventDefault(); openInternal(a.dataset.open, a); });
+function updSteps() {
+  const u = settings.upd || {}, v = u.latest, dev = installType === 'development';
+  const gh = `https://github.com/${GH_REPO}/releases/tag/v${v}`;
+  const p = (txt) => `<p>${linkInternal(esc(txt))}</p>`;
+  const ghBtn = `<a class="btn primary" href="${esc(gh)}" target="_blank" rel="noopener">${esc(T('Télécharger sur GitHub'))} ↗</a>`;
+  if (BROWSER === 'firefox' && !dev) {
+    const live = u.amo && verNum(u.amo) >= verNum(v);
+    return (live ? p(T('Elle est déjà sur Firefox Add-ons. Firefox installe les mises à jour tout seul (il vérifie une fois par jour).'))
+      : p(T('Mozilla vérifie encore cette version (en général moins d\'une heure, parfois plus). Elle arrivera ensuite toute seule.')))
+      + p(T('Pour l\'avoir tout de suite : ouvre about:addons, clique sur ⚙ puis « Rechercher des mises à jour ».'));
+  }
+  if (BROWSER === 'firefox') return p(TF('Télécharge le fichier tcg-price-hunter-firefox-{v}.zip sur GitHub, puis recharge-le dans about:debugging (Ce Firefox → Charger un module complémentaire temporaire).', { v })) + ghBtn;
+  if (BROWSER === 'edge' && !dev) {
+    const old = u.published && Date.now() - u.published > 10 * 86400e3; // plus de 7 jours ouvrés : sans doute déjà validée
+    return p(old ? TF('Elle est sortie {ago} : Microsoft l\'a sans doute déjà validée, et Edge l\'installe tout seul.', { ago: ago(u.published) })
+      : TF('Microsoft doit d\'abord valider cette version : ça peut prendre jusqu\'à 7 jours ouvrés (envoyée {ago}). Ensuite, Edge l\'installe tout seul.', { ago: u.published ? ago(u.published) : '?' }))
+      + p(T('Pour vérifier tout de suite : ouvre edge://extensions, active le « Mode développeur » puis clique sur « Mettre à jour ».'))
+      + `<h3 class="wn-ver">${esc(T('Tu ne veux pas attendre ? Installe-la depuis GitHub :'))}</h3>`
+      + p(T('Exporte d\'abord ta liste (bouton ⬇ Exporter) : la version de GitHub ne reprend pas les données de celle d\'Edge Add-ons. Désinstalle ensuite la version Edge Add-ons, charge le dossier dézippé dans edge://extensions (Mode développeur → Charger l\'extension décompressée) et importe ta liste.'))
+      + ghBtn;
+  }
+  return p(TF('Télécharge le fichier tcg-price-hunter-chrome-v{v}.zip sur GitHub et dézippe-le dans le même dossier que l\'ancienne version (remplace les fichiers).', { v }))
+    + p(TF('Ensuite, ouvre {page} et clique sur ↻ (Actualiser) sur TCG Price Hunter. Tes cartes et tes réglages sont gardés.', { page: BROWSER === 'edge' ? 'edge://extensions' : 'chrome://extensions' }))
+    + ghBtn;
+}
+function showUpdate() {
+  let back = $('updBox');
+  if (!back) {
+    back = document.createElement('div');
+    back.id = 'updBox'; back.className = 'wn-back';
+    back.addEventListener('click', async (e) => {
+      if (e.target === back || e.target.closest('[data-updclose]')) { back.hidden = true; return; }
+      const b = e.target.closest('[data-updcheck]');
+      if (b) { b.disabled = true; await checkUpdate(true); if (updAvailable()) showUpdate(); else { back.querySelector('.upd-body').innerHTML = `<p>${esc(TF('Tu as la dernière version ({v}).', { v: appVersion }))}</p>`; } }
+    });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !back.hidden) back.hidden = true; });
+    document.body.appendChild(back);
+  }
+  const u = settings.upd || {};
+  back.innerHTML = `<div class="wn panel upd" role="dialog" aria-modal="true" aria-labelledby="updTitle">
+    <button class="wn-x" data-updclose title="${esc(T('Fermer'))}">✕</button>
+    <h2 id="updTitle">${esc(TF('Nouvelle version {v} disponible', { v: u.latest || '' }))}</h2>
+    <p class="wn-sub">${esc(TF('Tu as la version {cur}.', { cur: appVersion }))}</p>
+    <div class="upd-body">${updSteps()}</div>
+    <div class="wn-foot"><button class="btn ghost" data-updcheck>${esc(T('Vérifier maintenant'))}</button>
+    <button class="btn" data-updclose>${esc(T('Fermer'))}</button></div></div>`;
+  back.hidden = false;
 }
 const BUILD = 'b2711-0141'; // numéro de version interne : visible dans les erreurs, pour savoir quelle copie tourne
 try {

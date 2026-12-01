@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://discord.gg/Vm8vfqznh2"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord"></a>
   <a href="https://ko-fi.com/anastasiophrenelia"><img src="https://img.shields.io/badge/Ko--fi-support%20the%20project-FF5E5B?style=flat-square&logo=kofi&logoColor=white" alt="Ko-fi"></a>
-  <img src="https://img.shields.io/badge/version-1.42-1b63e0?style=flat-square" alt="Version 1.42">
+  <img src="https://img.shields.io/badge/version-1.43-1b63e0?style=flat-square" alt="Version 1.43">
   <img src="https://img.shields.io/badge/license-all%20rights%20reserved-555?style=flat-square" alt="License">
 </p>
 
@@ -42,14 +42,15 @@ Works with every card sold on Cardmarket: Riftbound, Pokémon, Magic, One Piece,
 
 > ⚠️ Only add to your cart what you really plan to buy. Adding and removing cards over and over, or leaving them in the cart to hold them, can get your Cardmarket account banned.
 
-## 🆕 What's new in 1.42
+## 🆕 What's new in 1.43
 
-- **📦 Shipping for sealed products**: for boosters, decks, boxes… the shipping the seller shows under the price is now used in the scan, the best basket, adding to the cart and the Cardmarket comparison, instead of card rates. If the order has to be tracked (value too high, seller requires tracking, or "Always tracked letter" on), the equivalent tracked parcel is counted. Cards added to the same order don't change it until the parcel's weight limit.
-- **🛠 Minimum condition**: sealed products have no condition, so the minimum condition filter no longer leaves them out.
+- **🆕 New version notice**: when a new version comes out on GitHub, "🆕 available" shows under the version number, bottom left. One click explains how to get it for your browser: Firefox (automatic update, or right away from about:addons), Chrome (from GitHub, keeping your cards) or Edge (Microsoft's review can take up to 7 business days, or GitHub without waiting). Browser addresses like about:addons or edge://extensions are clickable.
+- **⚠ VPN and 4G/5G warning**: on a VPN or mobile data, Cardmarket quickly blocks you (error 1015, site blocked for 20 to 40 minutes). The warning shows once at launch, stays in Settings, and is repeated on a 1015 error.
 
 <details>
 <summary>🕘 Previous versions</summary>
 
+- **1.42**: for sealed products (boosters, decks, boxes…), the shipping shown by the seller is used in the scan, the best basket, adding to the cart and the Cardmarket comparison (the equivalent tracked parcel when tracking is needed); sealed products are no longer left out by the minimum condition filter.
 - **1.41**: "Add all" first cleans your Cardmarket cart of what isn't in the best basket (you confirm) and only adds what's missing; if an offer is gone while adding, the best other offer (shipping included) is added right away; one-click alternatives without rescanning; "Empty my Cardmarket cart" button; "Total to pay" updated once everything is in your cart; foil option for Magic cards; the right Magic edition on MTGGoldfish imports.
 - **1.40**: deck import for Yu-Gi-Oh! (YGOPRODeck), Pokémon (Limitless TCG) and Magic (MTGGoldfish); "Check sellers' stock" (levels 1 to 5, estimated wait, progress bar, Stop button) looks in the Shopping Wizard sellers' stock for your other cards to group orders; warning when the Shopping Wizard is missing some of your cards; faster Long scan, now the default; adjustable pages per minute; the best basket is only recalculated when something changed; full version history in the app.
 - **1.35**: deeper best-basket search (exact on small lists, never a worse result); when you pick a language, cards that may have missed offers in that language are rescanned for that language only.
