@@ -693,6 +693,7 @@ async function finishCard(st, partial) {
 }
 
 async function startScan(ids) {
+  showVpnWarn(true).catch(() => {}); // VPN / 4G allumé juste avant le scan ?
   ids = ids.filter((id) => list[id]);
   if (!ids.length) return banner('Coche au moins une carte.');
   banner(null);
@@ -2643,10 +2644,41 @@ try { chrome.permissions.onAdded?.addListener(() => checkHostAccess()); chrome.p
 
 function banner(t, key) { showBanner(t ? esc(t).replace(/\bCardmarket\b/g, CM_LINK).replace(/\n/g, '<br>') : null, key); }
 function bannerHtml(h, key) { showBanner(h, key); } // (texte écrit par l'extension seulement)
-$('bannerClose').addEventListener('click', () => { if (bannerKey === 'vpn') { settings.vpnSeen = 1; saveSettings(); } closedKey = bannerKey; $('banner').hidden = true; });
-// avertissement VPN / 4G : montré une fois (✕ ou « Compris » pour ne plus le voir ; il reste écrit dans les Réglages)
-$('bannerMsg').addEventListener('click', (e) => { if (e.target.closest('[data-vpnok]')) { settings.vpnSeen = 1; saveSettings(); showBanner(null); } });
-function showVpnWarn() { if (!settings.vpnSeen && !bannerKey) bannerHtml(`${esc(VPN_WARN())} <button class="btn sm" data-vpnok>${esc(T('Compris'))}</button>`, 'vpn'); }
+$('bannerClose').addEventListener('click', () => { if (bannerKey === 'vpn') vpnDismiss(); closedKey = bannerKey; $('banner').hidden = true; });
+// ===== Avertissement VPN / 4G : seulement quand ta connexion a l'air d'être un VPN ou des données mobiles =====
+// Le fournisseur de ta connexion (nom de l'opérateur, ex. « Orange S.A. », « M247 Europe ») est demandé à ipapi.co
+// (au plus une fois toutes les 30 min). VPN = hébergeur / service VPN connu ; 4G = le navigateur dit « cellular »
+// (téléphone) ou l'opérateur est un réseau mobile. Rien n'est enregistré ailleurs que dans l'extension.
+const VPN_ORGS = ['m247', 'datacamp', 'cdn77', 'leaseweb', 'ovh', 'hetzner', 'digitalocean', 'amazon', 'google cloud', 'microsoft', 'linode', 'akamai',
+  'vultr', 'choopa', 'contabo', 'clouvider', 'zenlayer', 'packethub', 'tefincom', 'nordvpn', 'surfshark', 'proton', 'mullvad', '31173', 'kape', 'cyberghost',
+  'private internet access', 'expressvpn', 'express vpn', 'ipvanish', 'strongvpn', 'windscribe', 'torguard', 'tzulo', 'xtom', 'g-core', 'gcore', 'stark industries',
+  'servers.com', 'creanova', 'performive', 'hostinger', 'scaleway', 'colocrossing', 'quadranet', 'psychz', 'sharktech', 'frantech', 'ovpn', 'hotspot shield',
+  'anchorfree', 'pango', 'cloudflare', 'fastly', 'hostroyale', 'hydra', 'vpn', 'hosting', 'datacenter', 'data center', 'server'];
+const MOBILE_RE = /\bmobil|wireless|cellular|\blte\b|\b[45]g\b/i;
+async function checkNet(force) {
+  const n = settings.net || {};
+  if (!force && n.date && Date.now() - n.date < 30 * 60e3) return n;
+  let org = '';
+  try { const r = await fetch('https://ipapi.co/json/', { cache: 'no-store' }); if (r.ok) { const j = await r.json(); org = String(j.org || ''); } } catch {}
+  const cell = !!(navigator.connection && navigator.connection.type === 'cellular');
+  if (!org && !cell) return n; // pas de réponse : on garde le dernier résultat
+  const o = org.toLowerCase();
+  settings.net = { date: Date.now(), org, vpn: !!org && VPN_ORGS.some((k) => o.includes(k)), mobile: cell || MOBILE_RE.test(org) };
+  saveSettings();
+  return settings.net;
+}
+// « Compris » : plus affiché pour cette connexion pendant 12 h (il revient si tu changes de VPN / de réseau)
+const vpnDismiss = () => { settings.vpnOk = { org: (settings.net && settings.net.org) || '', until: Date.now() + 12 * 3600e3 }; saveSettings(); };
+$('bannerMsg').addEventListener('click', (e) => { if (e.target.closest('[data-vpnok]')) { vpnDismiss(); showBanner(null); } });
+async function showVpnWarn(force) {
+  const n = await checkNet(force);
+  const bad = n && (n.vpn || n.mobile);
+  if (!bad) { if (bannerKey === 'vpn') showBanner(null); return; }
+  const ok = settings.vpnOk;
+  if (ok && ok.org === (n.org || '') && Date.now() < ok.until) return;
+  if (!bannerKey || bannerKey === 'vpn') bannerHtml(`${esc(VPN_WARN())} <button class="btn sm" data-vpnok>${esc(T('Compris'))}</button>`, 'vpn');
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) showVpnWarn(); }); // tu reviens sur l'onglet : la connexion a pu changer
 
 // ---------- Événements ----------
 document.querySelectorAll('.nav').forEach((b) => b.addEventListener('click', () => switchView(b.dataset.view)));
@@ -3106,6 +3138,9 @@ const WN_13 = [
 ];
 // Historique complet : toutes les nouveautés, version par version (la plus récente en haut)
 const CHANGELOG = [
+  ['1.44', [
+    ['⚠ VPN / 4G seulement si besoin', "L'avertissement VPN / 4G ne s'affiche plus que si ta connexion ressemble à un VPN ou à des données mobiles (vérifié à l'ouverture, au lancement d'un scan et quand tu reviens sur l'onglet). « Compris » le cache 12 h pour cette connexion."],
+  ]],
   ['1.43', [
     ['⚠ VPN et 4G/5G', "Avertissement : en VPN ou en 4G/5G, Cardmarket bloque vite (erreur 1015, site bloqué 20 à 40 minutes). Il s'affiche une fois au lancement et reste écrit dans les Réglages."],
     ['🆕 Nouvelle version', "Quand une nouvelle version sort sur GitHub, « 🆕 disponible » s'affiche sous le numéro de version, en bas à gauche. Un clic explique comment l'avoir selon ton navigateur : Firefox (mise à jour automatique, ou tout de suite), Chrome (depuis GitHub) ou Edge (validation de Microsoft, ou GitHub sans attendre)."],
