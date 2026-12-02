@@ -45,6 +45,7 @@ Works with every card sold on Cardmarket: Riftbound, Pokémon, Magic, One Piece,
 ## 🆕 What's new in 1.45
 
 - **💶 Trustee Service**: Cardmarket's Trustee Service fee (tracked shipments) is now estimated and counted in the best basket, each order, adding to the cart and the Cardmarket comparison: 0.5% of the item value, 1% if the shipment isn't insured (tracked letter), 0% above €100 with insured shipping from a professional seller, rounded up to the cent per order. After adding to the cart, your real Cardmarket cart total (Trustee included) is shown.
+- **🔒 Shopping Wizard results**: the estimated Trustee Service is always shown (even at €0.00) and added to the totals, per order and in the summary, with or without tracked shipping.
 - **📥 Pokémon decks**: import from a Limitless archetype page (limitlesstcg.com/decks/284): the players' average list (60 cards) is imported.
 - **🗑 Empty cart**: "Empty my Cardmarket cart" empties the cart of every game in your list; if Cardmarket's button doesn't respond, lines are removed one by one.
 
