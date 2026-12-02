@@ -3218,6 +3218,9 @@ const WN_13 = [
 ];
 // Historique complet : toutes les nouveautés, version par version (la plus récente en haut)
 const CHANGELOG = [
+  ['1.47', [
+    ['🎴 Classeur', "Plus de petite ligne qui traversait le haut des cartes dans le classeur « Choisir moi-même »."],
+  ]],
   ['1.46', [
     ['🔑 Pas connecté à Cardmarket', "Si tu n'es pas connecté à Cardmarket pendant un scan, un import de deck, une comparaison ou un ajout au panier, tout se met en pause : la page Cardmarket passe devant pour que tu te connectes, puis ça reprend tout seul."],
     ['📥 Choisir moi-même', "Nouveau mode d'import de deck (les 4 jeux) : pour chaque carte, toutes ses versions sur Cardmarket (même carte, autre édition ou illustration, d'après « Montrer les éditions ») sont rangées dans un classeur, de la moins chère en haut à gauche à la plus chère. Survole une carte : elle se soulève et tu vois l'écart de prix avec toutes les autres. Clique pour la choisir, puis la carte suivante."],

@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://discord.gg/Vm8vfqznh2"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord"></a>
   <a href="https://ko-fi.com/anastasiophrenelia"><img src="https://img.shields.io/badge/Ko--fi-support%20the%20project-FF5E5B?style=flat-square&logo=kofi&logoColor=white" alt="Ko-fi"></a>
-  <img src="https://img.shields.io/badge/version-1.46-1b63e0?style=flat-square" alt="Version 1.46">
+  <img src="https://img.shields.io/badge/version-1.47-1b63e0?style=flat-square" alt="Version 1.47">
   <img src="https://img.shields.io/badge/license-all%20rights%20reserved-555?style=flat-square" alt="License">
 </p>
 
@@ -42,7 +42,11 @@ Works with every card sold on Cardmarket: Riftbound, Pokémon, Magic, One Piece,
 
 > ⚠️ Only add to your cart what you really plan to buy. Adding and removing cards over and over, or leaving them in the cart to hold them, can get your Cardmarket account banned.
 
-## 🆕 What's new in 1.46
+## 🆕 What's new in 1.47
+
+- **🎴 Binder fix**: no more thin line across the top of the cards in the "Choose myself" binder.
+
+**New in 1.46:**
 
 - **🔑 Not logged in**: if you aren't logged in to Cardmarket during a scan, a deck import, a comparison or adding to the cart, everything pauses: the Cardmarket page comes to the front so you can log in, then it resumes on its own.
 - **🎴 Choose myself**: new deck import mode (all 4 games). For each card, all its Cardmarket versions (same card, another edition or artwork, from "Show versions") are laid out in a card binder, from the cheapest at the top left to the most expensive. Hover a card: it lifts and every other card shows its price difference. Click to pick it, then the next card.

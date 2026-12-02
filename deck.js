@@ -735,11 +735,11 @@ function renderPick(deal) {
   const sel = g.choice ? dkPathKey(g.choice.url) : '', deckK = g.deck ? dkPathKey(g.deck.url) : '';
   const card = (v, k) => {
     const idx = first + k, na = !(v.avail > 0 && isFinite(v.price));
-    const tags = sel && dkPathKey(v.url) === sel ? `<span class="pk-tag sel">✓ ${esc(T('Ton choix'))}</span>` : '';
+    const isSel = !!sel && dkPathKey(v.url) === sel;
     const sub = [v.ver, v.set || v.expName].filter(Boolean).join(' · ') || v.expName || '';
     return `<div class="pk-card${na ? ' na' : ''}${sel && dkPathKey(v.url) === sel ? ' is-sel' : ''}" data-pk="${idx}" style="--d:${deal ? k * 28 : 0}ms">
       <button class="pk-hit" aria-label="${esc([v.name, v.expName, na ? T('indisponible') : ''].filter(Boolean).join(' — '))}" ${na ? 'aria-disabled="true"' : ''}><span class="pk-pocket"><span class="pk-sleeve">${v.img ? `<img src="${esc(v.img)}" alt="${esc(v.name)}" loading="lazy" draggable="false">` : `<span class="pk-noimg">${esc(v.name)}</span>`}</span></span></button>
-      <span class="pk-lbl"><b class="pk-price" data-p="${esc(pkPrice(v))}">${esc(pkPrice(v))}</b><a class="pk-nm" href="${esc(ORIGIN + v.url)}" target="_blank" rel="noopener">${esc(v.name || sub)} ↗</a>${tags ? `<span class="pk-tags">${tags}</span>` : ''}</span>
+      <span class="pk-lbl"><b class="pk-price" data-p="${esc(pkPrice(v))}"${isSel ? ' data-sel="1"' : ''}>${isSel ? '<span class="pk-ok">✓</span> ' : ''}${esc(pkPrice(v))}</b><a class="pk-nm" href="${esc(ORIGIN + v.url)}" target="_blank" rel="noopener">${esc(v.name || sub)} ↗</a></span>
     </div>`;
   };
   const slots = (n) => '<span class="pk-slot"><span class="pk-pocket"></span></span>'.repeat(Math.max(0, n));
@@ -760,7 +760,7 @@ function renderPick(deal) {
     <div class="pk-book ${L.two ? 'two' : 'one'}${L.spreads > 1 ? ' paged' : ''} ${deal ? (s.dir > 0 ? 'turn-next' : 'turn-prev') : ''}" style="--w:${L.cell}px;--cw:${L.w}px;--h:${L.h}px;--cols:${L.cols};--gap:${L.gap}px">
       ${L.spreads > 1 ? `<button class="pk-nav prev" data-pkpage="-1" ${s.page ? '' : 'disabled'} title="${esc(T('Page précédente'))}">‹</button>` : ''}
       ${pageHtml(left, 0)}
-      ${L.two ? `<div class="pk-spine"><i></i><i></i><i></i></div>${pageHtml(right, L.perPage)}` : ''}
+      ${L.two ? `<div class="pk-spine"><i></i><i></i><i></i><b class="pk-fold tl"></b><b class="pk-fold tr"></b><b class="pk-fold bl"></b><b class="pk-fold br"></b></div>${pageHtml(right, L.perPage)}` : ''}
       ${L.spreads > 1 ? `<button class="pk-nav next" data-pkpage="1" ${s.page < L.spreads - 1 ? '' : 'disabled'} title="${esc(T('Page suivante'))}">›</button>` : ''}
     </div>
     <div class="pk-foot">${L.spreads > 1 ? `<span class="pk-pages">${esc(TF('Pages {a} / {b}', { a: s.page + 1, b: L.spreads }))}</span>` : ''}
@@ -779,7 +779,7 @@ function pickHover(idx) {
   for (const c of el.querySelectorAll('.pk-card')) {
     const v = g.sorted[+c.dataset.pk], d = c.querySelector('.pk-price');
     if (!d) continue;
-    if (!okB || !(v.avail > 0 && isFinite(v.price))) { d.textContent = d.dataset.p; d.className = 'pk-price'; continue; }
+    if (!okB || !(v.avail > 0 && isFinite(v.price))) { d.innerHTML = (d.dataset.sel ? '<span class="pk-ok">✓</span> ' : '') + esc(d.dataset.p); d.className = 'pk-price'; continue; }
     const diff = Math.round((v.price - base.price) * 100) / 100;
     if (+c.dataset.pk === idx || Math.abs(diff) < 0.005) { d.textContent = euro(0); d.className = 'pk-price zero'; continue; }
     const tot = g.qty > 1 ? ` <small>(×${g.qty} ${diff > 0 ? '+' : '−'}${esc(euro(Math.abs(diff * g.qty)))})</small>` : '';
