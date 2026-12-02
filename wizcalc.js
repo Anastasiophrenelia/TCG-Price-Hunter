@@ -111,7 +111,8 @@
       trust: sum((o) => o.trust), tTrust: sum((o) => o.tTrust) };
   }
 
-  const api = { compute, countryOf, trackedShip };
+  const idOf = (t) => BY_KEY[key(t)] || 0; // nom d'un pays dans n'importe quelle langue du site -> id Cardmarket
+  const api = { compute, countryOf, trackedShip, idOf };
   if (typeof module !== 'undefined') module.exports = api;
   else root.CMWizard = api;
 })(typeof window !== 'undefined' ? window : globalThis);

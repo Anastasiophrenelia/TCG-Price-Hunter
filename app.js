@@ -54,7 +54,10 @@ const _ckey = (s) => (s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\
 const COUNTRY_BY_KEY = {};
 COUNTRIES.forEach(([id, n]) => { COUNTRY_BY_KEY[_ckey(n)] = id; if (COUNTRY_EN[id]) COUNTRY_BY_KEY[_ckey(COUNTRY_EN[id])] = id; });
 Object.assign(COUNTRY_BY_KEY, { royaumeuni: 13, reptcheque: 6, republiquetcheque: 6, czechia: 6, uk: 13, bulgaria: 3 });
-const countryId = (name) => COUNTRY_BY_KEY[_ckey(name)] || 0; // "Localisation de l'article: Rép. Tchèque" -> 6
+const countryId = (name) => COUNTRY_BY_KEY[_ckey(name)] || (globalThis.CMWizard && CMWizard.idOf ? CMWizard.idOf(name) : 0) || 0; // "Localisation de l'article: Rép. Tchèque" -> 6 (toutes les langues du site)
+// pays d'un vendeur parmi les infobulles « Libellé : valeur » : la 1re dont la valeur est VRAIMENT un pays
+// (une autre infobulle avec « : » — ventes, évaluation… — ne doit pas faire passer le vendeur pour « hors de tes pays »)
+const countryFromTips = (tips) => { for (const t of tips) { if (!String(t).includes(':')) continue; const v = String(t).split(':').pop().trim(); if (countryId(v)) return v; } return ''; };
 
 const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -188,13 +191,29 @@ const needsLangTopUp = (it, langs) => {
 };
 const offerKey = (id, o) => [id, o.seller, o.price, o.cond, o.lang].join('|');
 // le vendeur est-il dans les pays choisis, et peut-il t'envoyer la carte ?
-const inScope = (o) => {
+// 'ok' | 'notSelected' (pays que tu n'as pas coché) | 'unknown' (pays illisible : c'est un bug, on prévient)
+const scopeReason = (o) => {
   const id = countryId(o.country);
-  if (settings.sellerCountries.length && !settings.sellerCountries.includes(id)) return false;
-  const t = shipTables[`${id}_${settings.myCountry}`];
-  return !(Array.isArray(t) && !t.length); // tarifs chargés mais vides = pas d'envoi entre ces pays
+  if (!settings.sellerCountries.length) return 'ok';
+  if (!id) return 'unknown';
+  return settings.sellerCountries.includes(id) ? 'ok' : 'notSelected';
 };
+const inScope = (o) => scopeReason(o) === 'ok'; // (des tarifs de port vides ne prouvent rien : ils n'excluent plus un vendeur)
 const inFrance = inScope; // (ancien nom)
+
+// pays de chaque vendeur d'après les offres déjà vues (scan d'abord : la page produit donne toujours le pays).
+// Sert à réparer une offre du Shopping Wizard ou de la vérification des stocks dont le pays n'a pas pu être lu :
+// sans ça, le vendeur passerait pour « hors de tes pays » et ses offres seraient écartées du calcul.
+let sellerCountryCache = null;
+function sellerCountryOf(seller) {
+  if (!sellerCountryCache) {
+    sellerCountryCache = new Map();
+    for (const id of Object.keys(scans)) for (const o of (scans[id].offers || [])) if (!sellerCountryCache.has(o.seller) && countryId(o.country)) sellerCountryCache.set(o.seller, o.country);
+    for (const id of Object.keys(scans)) for (const x of [scans[id].wiz, scans[id].stock]) for (const o of (x?.offers || [])) if (!sellerCountryCache.has(o.seller) && countryId(o.country)) sellerCountryCache.set(o.seller, o.country);
+  }
+  return sellerCountryCache.get(seller) || '';
+}
+const fixCountry = (o) => { if (countryId(o.country)) return o; const c = sellerCountryOf(o.seller); return c ? { ...o, country: c } : o; };
 
 // offres qui passent TOUS les filtres (langue, état, vendeur, bloqués, ignorés)
 function filteredOffers(it, langs = cardLangs(it)) {
@@ -205,7 +224,7 @@ function filteredOffers(it, langs = cardLangs(it)) {
   const ex = s.extra && langs.length && s.extra[langKey(langs)];
   if (ex) { const seen = new Set(all.map(artKey)); all = all.concat(ex.offers.filter((o) => !seen.has(artKey(o)))); }
   for (const extra of [s.wiz, s.stock]) if (extra && Date.now() - extra.date < 24 * 3600e3) { const seen = new Set(all.map(artKey)); all = all.concat(extra.offers.filter((o) => !seen.has(artKey(o)))); }
-  return all.filter((o) =>
+  return all.map(fixCountry).filter((o) =>
     inFrance(o) &&
     (!langs.length || langs.includes(langOf(o))) &&
     (!minC || !o.cond || (COND_RANK[o.cond] || 9) <= COND_RANK[minC]) && // produits scellés : pas d'état
@@ -515,6 +534,81 @@ let challengePromise = null;
 // page Cardmarket vue par quelqu'un qui n'est pas connecté : formulaire « User_Login » avec identifiant + mot de passe
 const pageLoggedOut = (html) => /PostGetAction\/User_Login/.test(html) && /name=["']username["']/.test(html);
 let loginPromise = null;
+// ---------- Avant de lancer (scan, import de deck, comparaison, vérification des stocks) ----------
+// Cardmarket doit avoir tes cookies acceptés ET tu dois être connecté : sinon une partie des pages ne s'affiche pas
+// normalement et le scan donne n'importe quoi. On vérifie sur une vraie page Cardmarket et on bloque avec la marche à suivre.
+// (bannière de cookies présente dans la page = pas encore acceptés ; une page connectée et acceptée n'en a aucune trace)
+// Pour ne pas bloquer à tort (lien « Paramètres des cookies » du bas de page, bannière cachée…), on ne compte qu'un bloc
+// cookie/consent visible qui contient un bouton « Accepter » (dans les langues du site).
+const COOKIE_ACCEPT = /\b(accept|accepter|j'accepte|tout accepter|akzeptieren|alle akzeptieren|zustimmen|einverstanden|aceptar|acepto|accetta|accetto|aceitar|accepteren|akkoord|akceptuj|zgadzam|agree|allow|ok)\b/i;
+const cookieBannerIn = (html) => {
+  if (!/(?:id|class)=["'][^"']*(?:cookie|consent)/i.test(html)) return false;
+  if (typeof DOMParser === 'undefined') return true;
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const hidden = (e) => { for (let x = e; x && x.nodeType === 1; x = x.parentElement) { if (x.hidden || /(^|\s)(d-none|hidden|is-hidden)(\s|$)/.test(x.className || '') || /display\s*:\s*none|visibility\s*:\s*hidden/i.test(x.getAttribute('style') || '')) return true; } return false; };
+  for (const e of doc.querySelectorAll('[id*="cookie" i],[class*="cookie" i],[id*="consent" i],[class*="consent" i]')) {
+    if (hidden(e)) continue;
+    const btns = e.querySelectorAll('button,input[type=submit],input[type=button],a[role=button],a.btn,[data-accept],[onclick]');
+    for (const b of btns) if (COOKIE_ACCEPT.test((b.textContent || b.value || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.id || '') + ' ' + (b.getAttribute('name') || ''))) return true;
+  }
+  return false;
+};
+const challengeIn = (html, status) => status === 403 || status === 429 || /challenge-platform|cf-chl|Just a moment|Un instant…/i.test(html);
+let preflightPromise = null, preflightOkAt = 0, cookieRetry = 0;
+async function cmPreflight(what, url) {
+  if (Date.now() - preflightOkAt < 10 * 60e3) return true; // déjà vérifié il y a moins de 10 min
+  if (preflightPromise) return preflightPromise;
+  preflightPromise = (async () => {
+    for (;;) {
+      busy(true, T('Vérification de Cardmarket (connexion et cookies)…'));
+      const had = job.workerTab;
+      job.workerOpened = 0;
+      let r = null;
+      try { r = await rawFetch(url || ORIGIN + '/fr'); } catch {}
+      if (had == null && job.workerTab != null && !job.active) { chrome.tabs.remove(job.workerTab).catch(() => {}); job.workerTab = null; }
+      await backToApp();
+      busy(false);
+      if (!r || !r.status || challengeIn(r.text || '', r.status)) return true; // réseau ou anti-robot : le scan sait déjà attendre / demander la case
+      const html = r.text || '', out = pageLoggedOut(html), cookies = cookieBannerIn(html);
+      logAction(`Vérification avant ${what} : ${out ? 'pas connecté' : 'connecté'} · cookies ${cookies ? 'PAS acceptés' : 'acceptés'}`, out || cookies ? 'erreur' : 'info');
+      if (!out && !cookies) { preflightOkAt = Date.now(); return true; }
+      // tu as dit « c'est fait » mais on voit encore la fenêtre des cookies : on te laisse continuer (on peut se tromper)
+      if (!out && cookies && cookieRetry) { logAction('⚠ Fenêtre de cookies encore détectée après « C\'est fait » : on continue quand même', 'erreur'); preflightOkAt = Date.now(); cookieRetry = 0; return true; }
+      const again = await preflightBox(out, cookies);
+      if (!again) { cookieRetry = 0; return false; }
+      cookieRetry = cookies ? cookieRetry + 1 : 0;
+    }
+  })().finally(() => { preflightPromise = null; });
+  return preflightPromise;
+}
+function preflightBox(loggedOut, cookies) {
+  return new Promise((resolve) => {
+    let back = $('preflightBox');
+    if (!back) { back = document.createElement('div'); back.id = 'preflightBox'; back.className = 'wn-back'; document.body.appendChild(back); }
+    back.hidden = false;
+    const tt = $('tuto'), ttWas = !!(tt && !tt.hidden); // le tuto couvre tout : on le met de côté le temps de cette fenêtre
+    if (ttWas) tt.hidden = true;
+    back.innerHTML = `<div class="wn panel si" role="dialog" aria-modal="true" aria-labelledby="pfTitle">
+      <button class="wn-x" data-pf="0" title="${esc(T('Fermer'))}">✕</button>
+      <h2 id="pfTitle">⚠ ${esc(T('Avant de lancer : Cardmarket n\'est pas prêt'))}</h2>
+      <ol>
+        ${cookies ? `<li><b>🍪 ${esc(T('Accepte les cookies sur Cardmarket'))}</b><span>${esc(T('Sans ça, Cardmarket n\'affiche pas ses pages normalement et le scan donne de mauvais résultats. Ouvre Cardmarket et clique « Accepter » dans la fenêtre des cookies.'))}</span></li>` : ''}
+        ${loggedOut ? `<li><b>🔑 ${esc(T('Connecte-toi à Cardmarket'))}</b><span>${esc(T('Connecté, Cardmarket montre toutes les offres (sinon 50 au maximum) et l\'extension peut remplir ton panier.'))}</span></li>` : ''}
+      </ol>
+      <div class="wn-foot"><button class="btn ghost" data-pf="0">${esc(T('Annuler'))}</button><button class="btn ghost" data-pf="open">${esc(T('🔗 Ouvrir Cardmarket'))}</button><button class="btn primary" data-pf="1">✓ ${esc(T('C\'est fait, revérifier'))}</button></div></div>`;
+    const done = (ok) => { back.hidden = true; document.removeEventListener('keydown', key); if (ttWas && typeof showTuto === 'function') showTuto(tutoStep); resolve(ok); };
+    const key = (e) => { if (e.key === 'Escape') done(false); };
+    back.onclick = (e) => {
+      const b = e.target.closest('[data-pf]');
+      if (b && b.dataset.pf === 'open') { chrome.tabs.create({ url: ORIGIN + '/fr', active: true }).catch(() => {}); return; }
+      if (b) done(b.dataset.pf === '1'); else if (e.target === back) done(false);
+    };
+    document.addEventListener('keydown', key);
+  });
+}
+// page Cardmarket du jeu des cartes concernées (ex. /fr/Riftbound)
+const cmHomeFor = (its) => { const it = (its || []).find((x) => x && x.url); const p = it ? String(it.url).replace(/^https?:\/\/[^/]+/, '').split('/') : []; return ORIGIN + '/' + (p[1] || 'fr') + (p[2] ? '/' + p[2] : ''); };
+
 function waitLogin(url) {
   if (loginPromise) return loginPromise;
   loginPromise = (async () => {
@@ -745,6 +839,8 @@ async function startScan(ids) {
     ids.forEach((id) => { if (!job.queue.includes(id) && !job.running.has(id)) { job.queue.push(id); job.total++; } });
     return renderProgress();
   }
+  if (!scanLangOverride && !(await cmPreflight('le scan', cmHomeFor(ids.map((id) => list[id]))))) return;
+  if (job.active) return;
   logAction(`Scan lancé : ${ids.length} carte(s), mode ${scanMode()}`);
   try { chrome.permissions.request({ origins: [ORIGIN + '/*', 'https://product-images.s3.cardmarket.com/*', 'https://help.cardmarket.com/*'] }).catch(() => {}); } catch {}
   Object.assign(job, { active: true, queue: [...ids], running: new Map(), done: 0, total: ids.length, failed: [], pausedUntil: 0,
@@ -1476,6 +1572,7 @@ async function runCompare(opts = {}) {
   lines.forEach((l) => { const it = list[l.id]; if (!it) return; const g = (it.url || '').split('/')[2] || l.game; (byGame[g] = byGame[g] || []).push(it); });
   const games = Object.keys(byGame);
   if (!opts.noConfirm && !confirm(TF('Comparer avec le Shopping Wizard de Cardmarket ?\n\nLa liste de souhaits « {l} » de ton compte Cardmarket sera vidée puis remplie avec tes {n} cartes, puis le Shopping Wizard sera lancé (rien n\'est acheté).', { l: games.map(wantsListName).join(' », « '), n: lines.length }))) return;
+  if (!opts.chain && !(await cmPreflight('la comparaison', cmHomeFor(lines.map((l) => list[l.id]))))) return;
   try { chrome.permissions.request({ origins: [ORIGIN + '/*'] }).catch(() => {}); } catch {}
   Object.assign(job, { active: true, queue: [], running: new Map(), done: 0, total: lines.length + games.length * 3, failed: [], pausedUntil: 0, strikes: 0,
     challenge: null, loggedOut: false, t0: Date.now(), durations: [], nextReq: 0, gap: CART_GAP, workerTab: null, workerOpened: 0,
@@ -1695,7 +1792,10 @@ const stockLevel = () => Math.min(5, Math.max(1, +settings.stockLevel || 4));
 const stockRounds = (lv) => (lv <= 1 ? 0 : lv >= 5 ? 3 : 2);
 function stockSellerInfo() { // pays, note… de chaque vendeur, d'après ses offres déjà vues
   const info = {};
-  for (const id of Object.keys(scans)) for (const o of [...(scans[id].offers || []), ...(scans[id].wiz?.offers || [])]) if (!info[o.seller] && o.country) info[o.seller] = o;
+  for (const id of Object.keys(scans)) for (const o of [...(scans[id].offers || []), ...(scans[id].wiz?.offers || [])]) if (!info[o.seller] && countryId(o.country)) info[o.seller] = o;
+  // vendeur vu seulement avec un pays illisible : on le garde quand même (son pays sera réparé s'il est connu ailleurs)
+  for (const id of Object.keys(scans)) for (const o of (scans[id].wiz?.offers || [])) if (!info[o.seller]) info[o.seller] = fixCountry(o);
+  for (const id of Object.keys(scans)) for (const o of (scans[id].offers || [])) if (o.pro && info[o.seller]) info[o.seller] = { ...info[o.seller], pro: 1 };
   return info;
 }
 // vendeurs à vérifier, par ordre d'intérêt : ceux du panier, ceux du Shopping Wizard, puis les « potentiels » du scan :
@@ -1717,7 +1817,7 @@ function stockSellers(lv, round) {
 function stockQueue(sellers, done, info) {
   const bySeller = new Map();
   for (const S of sellers) {
-    if (!info[S]) continue;
+    if (!info[S] || !inScope(fixCountry(info[S]))) continue; // vendeur hors de tes pays : ses offres seraient écartées, inutile de fouiller
     for (const l of lastResult.lines) {
       const it = list[l.id];
       if (!it || done.has(S + '|' + l.id)) continue;
@@ -1781,6 +1881,7 @@ async function checkSellerStocks() {
   if (job.active) return banner(T('Un scan ou un ajout est déjà en cours, attends la fin.'));
   if (!lastResult) return;
   if (!(await stockIntro())) return;
+  if (!(await cmPreflight('la vérification des stocks', cmHomeFor(lastResult.lines.map((l) => list[l.id]))))) return;
   $('stockTip')?.remove(); settings.stockTipAt = Date.now(); saveSettings(); // tu sais déjà à quoi il sert : l'astuce attend une semaine
   const before = { total: lastResult.r.total, sellers: new Set(lastResult.r.orders.map((o) => o.seller)) };
   // 1) Shopping Wizard de Cardmarket (obligatoire) : il voit tout le site et ajoute des vendeurs que le scan n'a pas vus
@@ -1837,7 +1938,7 @@ async function checkSellerStocks() {
           if (!isFinite(price)) continue;
           (found[it.id] = found[it.id] || []).push({ seller: S, aid: (r.id.match(/(\d+)/) || [])[1] || '', price, qty: parseInt(r.querySelector('.item-count')?.textContent, 10) || 1,
             country: info.country, cond: r.querySelector('.article-condition .badge')?.textContent.trim() || '', lang: tips.find((t) => LANG_CODE[t] || EN_TO_FR[t]) || '',
-            extra: tips.filter((t) => /^(Foil|Signed|Signé|Altered|Altéré)$/i.test(t)).join(', '), rating: info.rating, sales: info.sales || 0, tracked: info.tracked || 0, restricted: 0, stock: 1 });
+            extra: tips.filter((t) => /^(Foil|Signed|Signé|Altered|Altéré)$/i.test(t)).join(', '), rating: info.rating, sales: info.sales || 0, tracked: info.tracked || 0, restricted: 0, stock: 1, ...(info.pro ? { pro: 1 } : {}) });
           got.add(it.id);
         }
         return got;
@@ -1924,13 +2025,14 @@ async function checkSellerStocks() {
     const r = lastResult.r, d = Math.round((before.total - r.total) * 100) / 100;
     const fresh = [...new Set(r.orders.map((o) => o.seller))].filter((x) => !before.sellers.has(x));
     const names = fresh.slice(0, 4).join(', ') + (fresh.length > 4 ? ` +${fresh.length - 4}` : '');
-    gain = `<div class="banner-gain${d > 0.004 ? '' : ' same'}">💶 ${esc(euro(before.total))} → <b>${esc(euro(r.total))}</b>`
-      + (d > 0.004 ? ` (−${esc(euro(d))})` : ` · ${esc(T('déjà le meilleur panier'))}`)
+    gain = `<div class="banner-gain${d > 0.004 ? '' : d < -0.004 ? ' worse' : ' same'}">💶 ${esc(euro(before.total))} → <b>${esc(euro(r.total))}</b>`
+      + (d > 0.004 ? ` (−${esc(euro(d))})` : d < -0.004 ? ` (+${esc(euro(-d))})` : ` · ${esc(T('déjà le meilleur panier'))}`)
       + (fresh.length ? ` · ${esc(T('Nouveaux vendeurs :'))} ${esc(names)}` : '') + '</div>';
   }
   const missW = lastResult && wizardMissing(lastResult.r, lastResult.lines);
   const warn = missW ? `<div class="banner-warn">⚠ ${esc(TF('Le Shopping Wizard n\'a pas toutes tes cartes ({a} article(s) sur {b}) : sa comparaison est faussée (détails dans la tuile « Tu économises »).', { a: missW.found, b: missW.expected }))}</div>` : '';
-  bannerHtml(esc(main).replace(/\bCardmarket\b/g, CM_LINK) + gain + warn);
+  const bugW = lastResult ? scopeProblemWarns(lastResult.lines).map((w) => `<div class="banner-warn">${w}</div>`).join('') : '';
+  bannerHtml(esc(main).replace(/\bCardmarket\b/g, CM_LINK) + gain + warn + bugW);
 }
 
 // Les vendeurs choisis par le Shopping Wizard (Cardmarket voit TOUS les stocks, le scan seulement les offres les moins chères)
@@ -1944,8 +2046,8 @@ async function importWizardOffers(rd) {
     const seller = card.querySelector('.seller-name a[href*="/Users/"]')?.textContent.trim();
     if (!seller) continue;
     const tips = [...card.querySelectorAll('[aria-label], [data-bs-original-title]')].map((e) => e.getAttribute('aria-label') || e.getAttribute('data-bs-original-title') || '');
-    const locEl = card.querySelector('.seller-name [aria-label*=":"], .seller-name [data-bs-original-title*=":"]');
-    const country = ((locEl && (locEl.getAttribute('aria-label') || locEl.getAttribute('data-bs-original-title'))) || '').split(':').pop().trim();
+    const sellerTips = [...card.querySelectorAll('.seller-name [aria-label], .seller-name [data-bs-original-title], .seller-name [title]')].map((e) => e.getAttribute('aria-label') || e.getAttribute('data-bs-original-title') || e.getAttribute('title') || '');
+    const country = countryFromTips(sellerTips) || countryFromTips(tips) || sellerCountryOf(seller);
     const rating = ((card.querySelector('[class*="fonticon-seller-rating-"]')?.className || '').match(/fonticon-seller-rating-([a-z-]+)/) || [])[1] || '';
     const tracked = tips.some((t) => /suivi est obligatoire|tracked shipping is (required|mandatory)|versand.*pflicht|seguimiento.*obligatori|tracciat.*obbligator/i.test(t)) ? 1 : 0;
     const trs = card.querySelectorAll('table tbody tr');
@@ -2044,15 +2146,41 @@ function wizardMissingHtml(r, lines) {
     ${m.notAdded.length ? `<br>${esc(T('Pas ajoutées à la liste de souhaits :'))} ${list5(m.notAdded)}` : ''}
     ${fair != null ? `<br><b>${esc(fair >= 0 ? TF('À cartes égales : environ {d} d\'économie', { d: euro(fair) }) : TF('À cartes égales : environ {d} de plus que Cardmarket', { d: euro(-fair) }))}</b>` : ''}</div>`;
 }
+// Problèmes qui ne devraient pas arriver (bugs) : un vendeur écarté parce que son pays n'a pas pu être lu,
+// ou des tarifs de port Cardmarket pas chargés pour un pays (le calcul les estime alors). On prévient au lieu de se taire.
+function scopeProblems(lines) {
+  const unknown = new Map(), noTable = new Set();
+  for (const l of lines) {
+    const s = scans[l.id]; if (!s) continue;
+    for (const o0 of [...(s.offers || []), ...(s.wiz?.offers || []), ...(s.stock?.offers || [])]) {
+      const o = fixCountry(o0);
+      if (scopeReason(o) === 'unknown' && !unknown.has(o.seller)) unknown.set(o.seller, o.country || '');
+    }
+    for (const o of l.offers || []) { const id = countryId(o.country); if (id && !shipTableFor(o.country)) noTable.add(countryName(id)); }
+  }
+  return { unknown, noTable: [...noTable] };
+}
+function scopeProblemWarns(lines) {
+  const p = scopeProblems(lines), out = [];
+  if (p.unknown.size) {
+    const l = [...p.unknown.keys()].slice(0, 5).join(', ') + (p.unknown.size > 5 ? ` +${p.unknown.size - 5}` : '');
+    out.push(esc(TF("⚠ Bug : {n} vendeur(s) écarté(s) parce que leur pays n'a pas pu être lu ({l}). Exporte le journal d'activité (Réglages) et envoie-le sur le Discord.", { n: p.unknown.size, l })));
+  }
+  if (p.noTable.length) out.push(esc(TF('⚠ Tarifs de port de Cardmarket pas chargés pour : {l}. Ces vendeurs sont comptés avec une estimation : clique sur « ↻ Recalculer » pour réessayer.', { l: p.noTable.join(', ') })));
+  return out;
+}
 function wizardWhy(lines) {
-  const why = { note: new Set(), pays: new Set(), langue: new Set(), etat: new Set(), bloque: new Set() };
+  const why = { note: new Set(), pays: new Set(), illisible: new Set(), langue: new Set(), etat: new Set(), bloque: new Set() };
+  const paysOf = new Map(); // vendeur hors de tes pays -> son pays (affiché, pour vérifier d'un coup d'œil)
   for (const l of lines) {
     const it = list[l.id], w = scans[l.id]?.wiz;
     if (!it || !w) continue;
     const langs = effLangs(it), minC = cardCond(it);
-    for (const o of w.offers) {
+    for (const o0 of w.offers) {
+      const o = fixCountry(o0);
       if ((RATING_RANK[o.rating] || 0) < (+settings.minRating || 0)) why.note.add(o.seller);
-      else if (!inScope(o)) why.pays.add(o.seller);
+      else if (scopeReason(o) === 'unknown') why.illisible.add(o.seller);
+      else if (!inScope(o)) { why.pays.add(o.seller); paysOf.set(o.seller, countryName(countryId(o.country))); }
       else if (langs.length && !langs.includes(langOf(o))) why.langue.add(o.seller);
       else if (minC && (COND_RANK[o.cond] || 9) > COND_RANK[minC]) why.etat.add(o.seller);
       else if (blocked[o.seller]) why.bloque.add(o.seller);
@@ -2060,7 +2188,12 @@ function wizardWhy(lines) {
   }
   const parts = [];
   if (why.note.size) parts.push(TF('{n} vendeur(s) sous ta note minimale', { n: why.note.size }));
-  if (why.pays.size) parts.push(TF('{n} vendeur(s) hors de tes pays', { n: why.pays.size }));
+  if (why.pays.size) {
+    const byC = new Map(); for (const c of paysOf.values()) byC.set(c, (byC.get(c) || 0) + 1);
+    const det = [...byC].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([c, n]) => `${c} ×${n}`).join(', ') + (byC.size > 4 ? '…' : '');
+    parts.push(TF('{n} vendeur(s) hors de tes pays', { n: why.pays.size }) + ` (${det})`);
+  }
+  // (pays illisible = bug, pas un filtre : l'avertissement « ⚠ Bug » le dit à part)
   if (why.langue.size) parts.push(TF('{n} vendeur(s) dans une autre langue', { n: why.langue.size }));
   if (why.etat.size) parts.push(TF('{n} vendeur(s) sous ton état minimum', { n: why.etat.size }));
   if (why.bloque.size) parts.push(TF('{n} vendeur(s) que tu as bloqué(s)', { n: why.bloque.size }));
@@ -2261,17 +2394,20 @@ let shipTables = {}; // "from_to" -> [{name, tracked, maxValue, maxWeight, price
 const SHIP_MAX_AGE = 14 * 24 * 3600 * 1000; // les tarifs changent rarement : 14 jours
 async function loadShipTable(from, to) {
   const key = `${from}_${to}`;
-  if (Array.isArray(shipTables[key])) return shipTables[key];
+  if (Array.isArray(shipTables[key]) && shipTables[key].length) return shipTables[key];
   const cached = (await chrome.storage.local.get('ship_' + key))['ship_' + key];
   // (le stockage transforme Infinity en null : « pas de valeur max » redevient Infinity)
-  if (cached && Date.now() - cached.date < SHIP_MAX_AGE) return (shipTables[key] = cached.methods.map((m) => ({ ...m, maxValue: m.maxValue == null ? Infinity : m.maxValue })));
+  // des tarifs vides en mémoire viennent d'une réponse ratée : on les redemande
+  if (cached && cached.methods && cached.methods.length && Date.now() - cached.date < SHIP_MAX_AGE) return (shipTables[key] = cached.methods.map((m) => ({ ...m, maxValue: m.maxValue == null ? Infinity : m.maxValue })));
   try {
     const r = await fetch(`https://help.cardmarket.com/api/shippingCosts?locale=fr&fromCountry=${from}&toCountry=${to}&preview=false`);
+    if (!r.ok) { logAction(`Tarifs de port Cardmarket pas chargés : ${countryName(from)} → ${countryName(to)} (réponse ${r.status})`, 'erreur'); return null; }
     const j = await r.json();
     const methods = (Array.isArray(j) ? j : []).map((m) => ({
       name: m.name, tracked: !!m.isTracked, virtual: !!m.isVirtual, letter: !!m.isLetter,
       maxValue: CMParse.parsePrice(m.maxValue) || Infinity, maxWeight: +m.maxWeight || 0, price: CMParse.parsePrice(m.price),
     })).filter((m) => m.price != null && m.maxWeight > 0);
+    if (!methods.length) { logAction(`Tarifs de port Cardmarket vides : ${countryName(from)} → ${countryName(to)}`, 'erreur'); delete shipTables[key]; return null; }
     shipTables[key] = methods;
     chrome.storage.local.set({ ['ship_' + key]: { date: Date.now(), methods } });
     return methods;
@@ -2280,7 +2416,7 @@ async function loadShipTable(from, to) {
 // charge les tarifs pour tous les pays de vendeurs présents dans les scans
 async function ensureShipTables() {
   const ids = new Set();
-  for (const s of Object.values(scans)) for (const o of s.offers || []) { const id = countryId(o.country); if (id) ids.add(id); }
+  for (const s of Object.values(scans)) for (const o of [...(s.offers || []), ...(s.wiz?.offers || []), ...(s.stock?.offers || [])]) { const id = countryId(fixCountry(o).country); if (id) ids.add(id); }
   if (settings.sellerCountries.length) for (const id of [...ids]) if (!settings.sellerCountries.includes(id)) ids.delete(id);
   ids.add(+settings.myCountry);
   await Promise.all([...ids].map((id) => loadShipTable(id, settings.myCountry)));
@@ -2395,6 +2531,7 @@ const shipTableFor = (country) => {
 // « empreinte » de tout ce qui change le meilleur panier : cartes cochées, quantités, offres (filtrées), réglages, tarifs.
 // Même empreinte qu'au dernier calcul = même résultat : pas besoin de recalculer en ouvrant « Meilleur panier ».
 function bestLines() {
+  sellerCountryCache = null;
   return items()
     .filter((it) => it.checked && scans[it.id])
     .map((it) => ({ id: it.id, name: it.name, sub: it.sub, game: it.game, url: it.url, qty: it.qty, offers: filteredOffers(it, effLangs(it)) }));
@@ -2412,12 +2549,30 @@ function compute(force) {
   const sig = bestSig(lines);
   if (!force && lastResult && lastResult.sig === sig) return false; // rien n'a changé : on garde le résultat
   // le panier précédent sert aussi de départ : avec plus d'offres (Wizard, stocks vérifiés), le total ne peut que baisser ou rester pareil
+  // départ EXACT : tous les vendeurs de chaque carte (une carte répartie chez 2-3 vendeurs garde sa répartition)
   let prevSeed = null;
-  if (lastResult) { prevSeed = {}; lastResult.r.orders.forEach((o) => o.lines.forEach(({ line }) => { if (!prevSeed[line.id]) prevSeed[line.id] = o.seller; })); }
+  if (lastResult) { prevSeed = {}; lastResult.r.orders.forEach((o) => o.lines.forEach(({ line }) => { (prevSeed[line.id] = prevSeed[line.id] || []).includes(o.seller) || prevSeed[line.id].push(o.seller); })); }
   // le panier du Shopping Wizard (s'il a été lancé) sert de point de départ : on ne peut faire que mieux ou pareil
+  // (tous ses vendeurs pour chaque carte : il peut prendre 6 exemplaires chez 2 vendeurs)
   const seed = {};
-  lines.forEach((l) => { const w = scans[l.id]?.wiz; if (w && Date.now() - w.date < 24 * 3600e3 && w.offers[0]) seed[l.id] = w.offers[0].seller; });
-  lastResult = lines.length ? { r: Optimizer.optimize(lines, { ...settings, shipTableFor, customsFor, deep: true, searchMs: 12000, seeds: [Object.keys(seed).length ? seed : null, prevSeed] }), lines, date: Date.now(), sig } : null;
+  lines.forEach((l) => { const w = scans[l.id]?.wiz; if (w && Date.now() - w.date < 24 * 3600e3 && w.offers.length) seed[l.id] = [...new Set(w.offers.map((o) => o.seller))]; });
+  // ces répartitions sont toujours proposées au calcul, même si les nouvelles offres changent les vendeurs « candidats »
+  const mustSets = {};
+  for (const sd of [seed, prevSeed]) if (sd) for (const [id, ss] of Object.entries(sd)) (mustSets[id] = mustSets[id] || []).push(ss);
+  const prevTotal = lastResult ? lastResult.r.total : Infinity, prevR = lastResult ? lastResult.r : null;
+  lastResult = lines.length ? { r: Optimizer.optimize(lines, { ...settings, shipTableFor, customsFor, deep: true, searchMs: 12000, seeds: [Object.keys(seed).length ? seed : null, prevSeed], mustSets }), lines, date: Date.now(), sig } : null;
+  // contrôle automatique du résultat : s'il trouve un problème, on le dit (encadré « ⚠ Bug ») au lieu de laisser passer
+  if (lastResult) {
+    let bad = [];
+    try { bad = Optimizer.verify(lines, lastResult.r, { ...settings, shipTableFor, customsFor }); } catch (e) { bad = ['contrôle impossible : ' + e.message]; }
+    lastResult.problems = bad;
+    if (bad.length) logAction('Contrôle du calcul : ' + bad.slice(0, 6).join(' · '), 'erreur');
+  }
+  { const p = scopeProblems(lines);
+    if (p.unknown.size) logAction('Pays illisible (vendeurs écartés) : ' + [...p.unknown].slice(0, 15).map(([x, c]) => `${x} « ${c || 'vide'} »`).join(', '), 'erreur');
+    if (p.noTable.length) logAction('Tarifs de port manquants (estimation utilisée) : ' + p.noTable.join(', '), 'erreur'); }
+  // garde-fou : avec plus d'offres, jamais plus cher qu'avant (si le calcul précédent est encore valable avec les offres actuelles)
+  if (lastResult && prevR && lastResult.r.total > prevTotal + 0.004) logAction(`Meilleur panier : ${euro(prevTotal)} → ${euro(lastResult.r.total)} (offres en moins ou changées depuis le calcul précédent)`);
   // on garde le plan pour entourer en vert les bons vendeurs sur les pages Cardmarket
   if (lastResult) {
     const cards = {};
@@ -2450,6 +2605,7 @@ function bestLangBar() {
 function stockTip() {
   const b = $('stockBtn');
   if (!b || !lastResult || $('v-best').hidden || document.getElementById('stockTip')) return;
+  if ($('tuto') && !$('tuto').hidden) return; // pas d'astuce par-dessus le tuto (il présente déjà ce bouton)
   if (settings.stockTipAt && Date.now() - settings.stockTipAt < 7 * 24 * 3600e3) return;
   settings.stockTipAt = Date.now(); saveSettings();
   const tip = document.createElement('div');
@@ -2490,6 +2646,8 @@ function renderBest() {
   if (r.short.length) warns.push(`<b>${esc(T('Quantité incomplète'))}</b> ${esc(T('(pas assez d\'exemplaires, même en prenant chez plusieurs vendeurs)'))} : ${r.short.map((l) => `${esc(l.name)} ×${l.qty} (${esc(TF('il en manque {n}', { n: l.missing }))})`).join(', ')}.`);
   if (r.split && r.split.length) warns.push(`ℹ ${esc(T('Réparti chez plusieurs vendeurs (moins cher, ou personne n\'en a assez seul) :'))} ${r.split.map((l) => `${esc(l.name)} ×${l.qty}`).join(', ')}.`);
   if (lines.some((l) => scans[l.id]?.loggedOut)) warns.push("Certaines cartes ont été scannées sans être connecté (50 offres max) : re-scanne-les une fois connecté.");
+  warns.push(...scopeProblemWarns(lines));
+  if (lastResult.problems && lastResult.problems.length) warns.push(esc(TF('⚠ Bug dans le calcul : le contrôle automatique a trouvé {n} problème(s) ({p}). Ne commande pas tout de suite : exporte le journal d\'activité (Réglages) et envoie-le sur le Discord.', { n: lastResult.problems.length, p: lastResult.problems[0] })));
   if (warns.length) h += `<div class="warnbox">${warns.join('<br>')}</div>`;
 
   // tuiles
@@ -3218,6 +3376,14 @@ const WN_13 = [
 ];
 // Historique complet : toutes les nouveautés, version par version (la plus récente en haut)
 const CHANGELOG = [
+  ['1.48', [
+    ['🏆 Meilleur panier fiable', "Le calcul repart exactement de ton panier précédent et de celui du Shopping Wizard, cartes réparties chez plusieurs vendeurs comprises : avec plus d'offres (Shopping Wizard, vérification des stocks), le total ne peut plus monter, et il n'est jamais plus cher que le panier du Shopping Wizard quand ses vendeurs passent tes filtres."],
+    ['🌍 Pays des vendeurs', "Les vendeurs du Shopping Wizard et de la vérification des stocks ne sont plus écartés à tort comme « hors de tes pays » : pays mieux lu (toutes les langues du site), tarifs de port vides ou ratés plus jamais gardés, et tarifs chargés aussi pour leurs pays. Si un vendeur est quand même écarté par erreur, un avertissement « ⚠ Bug » te le dit."],
+    ['✂️ Répartitions plus fines', "Le calcul essaie maintenant toutes les répartitions d'une carte chez les vendeurs de ton panier (ex. 1 + 2 au lieu de 2 + 1) et teste la fermeture des petites commandes : un palier de port ou un envoi en moins, c'est quelques euros gagnés. Sur de petites listes, le résultat est le meilleur possible (vérifié contre un calcul de toutes les possibilités)."],
+    ['🧮 Calcul vérifié', "Après chaque calcul, chaque commande et le total sont recalculés à part. S'il y a la moindre incohérence, un avertissement « ⚠ Bug dans le calcul » s'affiche et le détail part dans le journal d'activité."],
+    ['🍪 Avant de lancer', "Avant un scan, un import de deck, une comparaison ou une vérification des stocks, l'extension vérifie que tu as accepté les cookies de Cardmarket et que tu es connecté. Sinon, une fenêtre t'explique quoi faire (sans ça, Cardmarket n'affiche pas ses pages normalement)."],
+    ['🎴 Classeur', "Nom sur une ligne sous chaque carte du classeur « Choisir moi-même » : le nom se raccourcit, la version reste lisible, plus rien ne déborde sur les cartes voisines."],
+  ]],
   ['1.47', [
     ['🎴 Classeur', "Nouveau look du classeur « Choisir moi-même » : plus de ligne qui traversait les cartes, plis de tissu sur la reliure et vrais anneaux de classeur en métal."],
   ]],

@@ -327,6 +327,7 @@ async function startDeckImport() {
   let ok = true;
   try { ok = await chrome.permissions.request({ origins: [...new Set(decks.map((d) => d.site.origin || `https://${d.site.host}/*`))] }); } catch { ok = true; }
   if (!ok) return deckErr(TF('Il faut autoriser l\'extension à lire {s} pour importer le deck.', { s: [...new Set(decks.map((d) => d.site.name))].join(', ') }));
+  if (!(await cmPreflight('l\'import de deck', ORIGIN + '/' + (I18N.getLang && ['fr', 'en', 'de', 'es', 'it'].includes(I18N.getLang()) ? I18N.getLang() : 'fr') + '/' + deckState.game))) return;
   const back = deckModal();
   // une seule barre pour tout l'import (lecture des fiches, recherches Cardmarket, versions) : elle ne repart jamais à zéro
   const plan = { off: 0, total: 0, step: 0, steps: 0 };
@@ -724,6 +725,11 @@ function pickLayout(n) {
   if (!L) { L = make(1, 1); L.w = Math.max(120, L.w); L.cell = L.w + pocketPad; L.h = Math.round(L.w * 88 / 63) + pocketPad + label; }
   return { ...L, spreads: Math.ceil(n / L.perSpread) };
 }
+// nom sur 1 ligne : le nom de la carte se raccourcit en premier (« … »), la version (ce qui change d'une carte à l'autre) reste lisible
+const pkName = (s) => {
+  const m = /^(.*?)\s*(\([^()]*\))\s*$/.exec(String(s || ''));
+  return m && m[1] ? `<span class="pk-n1">${esc(m[1])}</span><span class="pk-n2">${esc(m[2])} ↗</span>` : `<span class="pk-n1">${esc(s)} ↗</span>`;
+};
 const pkPrice = (v) => (v && isFinite(v.price) && v.avail > 0 ? euro(v.price) : T('indisponible'));
 function renderPick(deal) {
   const s = pickState, el = $('dkPick');
@@ -739,7 +745,7 @@ function renderPick(deal) {
     const sub = [v.ver, v.set || v.expName].filter(Boolean).join(' · ') || v.expName || '';
     return `<div class="pk-card${na ? ' na' : ''}${sel && dkPathKey(v.url) === sel ? ' is-sel' : ''}" data-pk="${idx}" style="--d:${deal ? k * 28 : 0}ms">
       <button class="pk-hit" aria-label="${esc([v.name, v.expName, na ? T('indisponible') : ''].filter(Boolean).join(' — '))}" ${na ? 'aria-disabled="true"' : ''}><span class="pk-pocket"><span class="pk-sleeve">${v.img ? `<img src="${esc(v.img)}" alt="${esc(v.name)}" loading="lazy" draggable="false">` : `<span class="pk-noimg">${esc(v.name)}</span>`}</span></span></button>
-      <span class="pk-lbl"><b class="pk-price" data-p="${esc(pkPrice(v))}"${isSel ? ' data-sel="1"' : ''}>${isSel ? '<span class="pk-ok">✓</span> ' : ''}${esc(pkPrice(v))}</b><a class="pk-nm" href="${esc(ORIGIN + v.url)}" target="_blank" rel="noopener">${esc(v.name || sub)} ↗</a></span>
+      <span class="pk-lbl"><b class="pk-price" data-p="${esc(pkPrice(v))}"${isSel ? ' data-sel="1"' : ''}>${isSel ? '<span class="pk-ok">✓</span> ' : ''}${esc(pkPrice(v))}</b><a class="pk-nm" href="${esc(ORIGIN + v.url)}" target="_blank" rel="noopener">${pkName(v.name || sub)}</a></span>
     </div>`;
   };
   const slots = (n) => '<span class="pk-slot"><span class="pk-pocket"></span></span>'.repeat(Math.max(0, n));

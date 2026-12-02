@@ -141,6 +141,27 @@
     });
     return mkOpt(parts, qty);
   }
+  // toutes les façons de répartir `qty` exemplaires entre ces vendeurs (au moins 1 chacun, les moins chers de chacun) :
+  // 4 chez A + 1 chez B n'a pas le même port que 3 + 2 (palier de poids, lettre / suivi) -> le calcul choisit
+  function comboSplits(copiesBySeller, sellers, qty) {
+    const caps = sellers.map((s) => copiesBySeller.get(s).length), out = [], cur = [];
+    const rec = (i, left) => {
+      if (out.length >= 24) return;
+      if (i === sellers.length - 1) {
+        if (left < 1 || left > caps[i]) return;
+        cur[i] = left;
+        out.push(mkOpt(sellers.map((s, j) => {
+          const cs = copiesBySeller.get(s).slice(0, cur[j]), byOffer = new Map();
+          cs.forEach((c) => byOffer.set(c.o, (byOffer.get(c.o) || 0) + 1));
+          return { seller: s, units: cs.length, cost: cs.reduce((t, c) => t + c.price, 0), picked: [...byOffer].map(([o, t]) => ({ ...o, take: t })) };
+        }), qty));
+        return;
+      }
+      for (let a = Math.min(caps[i], left - (sellers.length - 1 - i)); a >= 1; a--) { cur[i] = a; rec(i + 1, left - a); }
+    };
+    rec(0, qty);
+    return out;
+  }
 
   function buildProblem(lines, S) {
     const sellerTracked = new Map();
@@ -192,6 +213,20 @@
         const bestSingle = full.length ? full[0].cost : Infinity;
         combos = combos.filter((o) => o.cost < bestSingle + 12).sort((p, q) => p.cost - q.cost).slice(0, 60);
       }
+      // répartitions imposées (le panier précédent, celui du Shopping Wizard) : toujours proposées, même si les
+      // vendeurs « candidats » ont changé avec les nouvelles offres -> le calcul peut toujours retrouver ce panier
+      const must = S.mustSets && S.mustSets[line.id];
+      if (must && copies.size) {
+        const have = new Set(full.concat(combos).map((o) => o.sellers.slice().sort().join('|')));
+        for (const ss0 of must) {
+          const ss = [...new Set(ss0)].filter((x) => copies.has(x));
+          if (ss.length !== new Set(ss0).size) continue;
+          const k = ss.slice().sort().join('|');
+          if (!ss.length || have.has(k)) continue;
+          const o = ss.length === 1 ? singles.find((x) => x.seller === ss[0] && x.enough) : comboOpt(copies, ss, line.qty);
+          if (o) { combos.push(o); have.add(k); }
+        }
+      }
       const options = full.concat(combos).sort((a, b) => a.cost - b.cost);
       // vraiment pas assez d'exemplaires, même en répartissant : on prend tout ce qui existe (le plus d'exemplaires)
       let fallback = null;
@@ -200,7 +235,7 @@
         const o = all.length > 1 ? comboOpt(copies, all.slice(0, 3), Math.min(line.qty, all.slice(0, 3).reduce((t, s) => t + copies.get(s).length, 0))) : null;
         fallback = o && o.units > (singles.sort((p, q) => q.units - p.units)[0]?.units || 0) ? { ...o, enough: false } : singles.sort((p, q) => q.units - p.units || p.cost - q.cost)[0] || null;
       }
-      return { ...line, options, fallback, nOffers: offers.length };
+      return { ...line, options, fallback, nOffers: offers.length, copies };
     });
     return { L, sellerTracked, sellerPro, sellerTable, sellerCustoms };
   }
@@ -347,6 +382,82 @@
     return assign;
   }
 
+  function polish(P, assign, S) {
+    const st = makeState(P, S);
+    P.L.forEach((l, i) => { if (assign[i]) st.addOpt(assign[i], 1); });
+    const delta = (from, to) => {
+      const touched = [...new Set(from.sellers.concat(to.sellers))];
+      const before = touched.reduce((t, x) => t + st.shipOf(x), 0);
+      st.addOpt(from, -1); st.addOpt(to, 1);
+      const after = touched.reduce((t, x) => t + st.shipOf(x), 0);
+      st.addOpt(to, -1); st.addOpt(from, 1);
+      return to.cost - from.cost + after - before;
+    };
+    const ok = (i) => { const l = P.L[i], c = assign[i]; return c && c.enough && l.copies && l.copies.size; };
+    // toutes les façons d'acheter la carte i chez 1 à 3 vendeurs déjà dans le panier, avec leur effet sur le total
+    const moves = (i) => {
+      const l = P.L[i], cur = assign[i], out = [];
+      const cand = [...l.copies.keys()].filter((s) => st.agg.has(s)).sort((x, y) => l.copies.get(x)[0].price - l.copies.get(y)[0].price).slice(0, 8);
+      const tryAll = (ss) => { for (const o of comboSplits(l.copies, ss, l.qty)) out.push({ o, d: delta(cur, o) }); };
+      for (let x = 0; x < cand.length; x++) {
+        tryAll([cand[x]]);
+        for (let y = x + 1; y < cand.length; y++) {
+          tryAll([cand[x], cand[y]]);
+          for (let z = y + 1; z < cand.length && l.qty >= 3; z++) tryAll([cand[x], cand[y], cand[z]]);
+        }
+      }
+      return out;
+    };
+    const apply = (i, o) => { st.addOpt(assign[i], -1); st.addOpt(o, 1); assign[i] = o; };
+    const t0 = Date.now(), late = () => Date.now() - t0 > 1500;
+    for (let round = 0; round < 6 && !late(); round++) {
+      let changed = false;
+      // 1 carte à la fois
+      for (let i = 0; i < P.L.length && !late(); i++) {
+        if (!ok(i)) continue;
+        let b = null; for (const m of moves(i)) if (m.d < -0.004 && (!b || m.d < b.d)) b = m;
+        if (b) { apply(i, b.o); changed = true; }
+      }
+      if (changed) continue;
+      // 2 cartes ensemble (chacune seule ne gagne rien, mais ensemble elles passent un palier de port)
+      for (let i = 0; i < P.L.length && !changed && !late(); i++) {
+        if (!ok(i)) continue;
+        const first = moves(i).filter((m) => m.d < 1.5).sort((p, q) => p.d - q.d).slice(0, 6);
+        for (const m of first) {
+          const old = assign[i]; apply(i, m.o);
+          let b = null;
+          for (let j = 0; j < P.L.length && !late(); j++) {
+            if (j === i || !ok(j) || !assign[j].sellers.some((x) => m.o.sellers.includes(x) || old.sellers.includes(x))) continue;
+            for (const n of moves(j)) if (m.d + n.d < -0.004 && (!b || n.d < b.n.d)) b = { j, n };
+          }
+          if (b) { apply(b.j, b.n.o); changed = true; break; }
+          apply(i, old);
+        }
+      }
+      if (changed) continue;
+      // fermer une petite commande : ses cartes partent chez les autres vendeurs du panier, puis on réajuste
+      const total = () => evaluate(P, assign, S).total;
+      const before = total();
+      const sellers = [...st.agg.keys()].sort((x, y) => st.agg.get(x).value - st.agg.get(y).value).slice(0, 8);
+      for (const s0 of sellers) {
+        if (late()) break;
+        const snap = assign.slice();
+        let possible = true;
+        for (let i = 0; i < P.L.length && possible; i++) {
+          if (!assign[i] || !assign[i].sellers.includes(s0)) continue;
+          if (!ok(i)) { possible = false; break; }
+          let b = null; for (const m of moves(i)) if (!m.o.sellers.includes(s0) && (!b || m.d < b.d)) b = m;
+          if (b) apply(i, b.o); else possible = false;
+        }
+        if (possible) for (let i = 0; i < P.L.length; i++) { if (!ok(i)) continue; let b = null; for (const m of moves(i)) if (m.d < -0.004 && (!b || m.d < b.d)) b = m; if (b) apply(i, b.o); }
+        if (possible && total() < before - 0.004) { changed = true; break; }
+        P.L.forEach((l, i) => { if (assign[i] !== snap[i]) apply(i, snap[i]); });
+      }
+      if (!changed) break;
+    }
+    return assign;
+  }
+
   function optimize(lines, settings) {
     const S = { ...DEFAULTS, ...(settings || {}) };
     const P = buildProblem(lines, S);
@@ -365,7 +476,16 @@
 
     const starts = [base.slice()];
     // départ imposé (ex. le panier du Shopping Wizard) : testé en premier, donc le résultat ne peut pas être plus cher que lui
-    for (const seed of (S.seeds || []).concat(S.seed ? [S.seed] : [])) if (seed) starts.unshift(P.L.map((l, i) => { const sl = seed[l.id]; return sl ? (l.options.find((o) => !o.multi && o.seller === sl) || l.options.find((o) => o.sellers.includes(sl)) || base[i]) : base[i]; }));
+    const seedOpt = (l, i, v) => {
+      if (!v) return base[i];
+      const ss = [...new Set(Array.isArray(v) ? v : [v])], k = ss.slice().sort().join('|');
+      return l.options.find((o) => o.sellers.slice().sort().join('|') === k)
+        || l.options.find((o) => !o.multi && o.seller === ss[0])
+        || l.options.find((o) => ss.every((x) => o.sellers.includes(x)))
+        || l.options.find((o) => o.sellers.includes(ss[0])) || base[i];
+    };
+    const seedList = (S.seeds || []).concat(S.seed ? [S.seed] : []).filter(Boolean);
+    for (const seed of seedList.slice().reverse()) starts.unshift(P.L.map((l, i) => seedOpt(l, i, seed[l.id])));
     for (const s of topSellers) starts.push(P.L.map((l, i) => pref(l, i, s)));
 
     let best = null;
@@ -378,6 +498,7 @@
     }
     // dernier passage sur la meilleure solution, avec les échanges entre commandes
     { const a = improve(P, best.assign.slice(), S, true); const ev = evaluate(P, a, S); if (ev.total < best.ev.total - 1e-9) best = { assign: a.slice(), ev }; }
+
 
     if (deep) {
       // petite liste : on essaie TOUTES les combinaisons (résultat exact)
@@ -413,6 +534,11 @@
         }
       }
     }
+
+    // Finition : chez les vendeurs déjà dans le panier, on essaie toutes les répartitions de chaque carte
+    // (ex. 1 chez A + 2 chez B au lieu de 2 + 1 : un palier de poids ou une lettre au lieu d'un suivi en moins).
+    // Ne garde un changement que s'il fait baisser le total -> jamais plus cher qu'avant.
+    { const a = polish(P, best.assign.slice(), S); const ev = evaluate(P, a, S); if (ev.total < best.ev.total - 1e-9) best = { assign: a.slice(), ev }; }
 
     // Construction des commandes (une carte répartie apparaît chez chacun de ses vendeurs)
     const orders = new Map();
@@ -487,7 +613,51 @@
     }).sort((a, b) => b.covered - a.covered || a.total - b.total).slice(0, 30);
   }
 
-  const api = { DEFAULTS, shipping, customs, trustee, optimize, maxLetterCards, weightFor };
+  // Contrôle du résultat (dans l'extension après chaque calcul, et dans les tests) : renvoie la liste des problèmes trouvés.
+  // Chaque carte a sa quantité, chaque exemplaire vient d'une vraie offre (prix, stock), chaque commande et le total
+  // sont recalculés à part, et le meilleur panier n'est jamais plus cher que « chaque carte au moins cher ».
+  function verify(lines, r, settings) {
+    const S = { ...DEFAULTS, ...(settings || {}) }, bad = [], eps = 0.011;
+    const byId = new Map(lines.map((l) => [l.id, l]));
+    const pro = new Set(); lines.forEach((l) => (l.offers || []).forEach((q) => { if (q.pro) pro.add(q.seller); }));
+    const used = new Map(), got = new Map();
+    const shortIds = new Set((r.short || []).map((l) => l.id)), noneIds = new Set((r.unavailable || []).map((l) => l.id));
+    let sum = 0;
+    for (const o of r.orders) {
+      let items = 0, nc = 0, fix = 0;
+      for (const x of o.lines) {
+        const l = byId.get(x.line.id);
+        if (!l) { bad.push(`carte inconnue ${x.line.id}`); continue; }
+        for (const p of x.opt.picked) {
+          // un vendeur peut avoir plusieurs offres au même prix (état, langue…) : on additionne leur stock
+          const offs = (l.offers || []).filter((q) => q.seller === o.seller && Math.abs(q.price - p.price) < 1e-9 && (q.aid == null || p.aid == null || q.aid === p.aid));
+          if (!offs.length) { bad.push(`${l.name || l.id} : offre introuvable chez ${o.seller} à ${p.price}`); continue; }
+          const k = l.id + '|' + o.seller + '|' + p.price + '|' + (p.aid == null ? '' : p.aid), stock = offs.reduce((t, q) => t + (+q.qty || 1), 0);
+          used.set(k, (used.get(k) || 0) + (p.take || 1));
+          if (used.get(k) > stock) bad.push(`${l.name || l.id} : ${used.get(k)} exemplaire(s) pris chez ${o.seller} pour ${stock} en stock`);
+          items += p.price * (p.take || 1);
+          if (+p.ship > 0) fix = Math.max(fix, +p.ship); else nc += p.take || 1;
+        }
+        got.set(l.id, (got.get(l.id) || 0) + x.opt.picked.reduce((t, p) => t + (p.take || 1), 0));
+      }
+      if (Math.abs(items - o.items) > eps) bad.push(`commande ${o.seller} : cartes ${o.items.toFixed(2)} au lieu de ${items.toFixed(2)}`);
+      const sh = shipping(nc, items, !!o.tracked, S, S.shipTableFor ? S.shipTableFor(o.lines[0]?.opt.picked[0]?.country) : null, fix);
+      const duty = customs(items, sh.cost, S.customsFor ? S.customsFor(o.lines[0]?.opt.picked[0]?.country) : null);
+      const tot = items + sh.cost + duty + trustee(items, sh, pro.has(o.seller));
+      if (Math.abs(tot - o.total) > eps) bad.push(`commande ${o.seller} : total ${o.total.toFixed(2)} au lieu de ${tot.toFixed(2)}`);
+      sum += o.total;
+    }
+    for (const l of lines) {
+      if (shortIds.has(l.id) || noneIds.has(l.id) || !(l.offers || []).length) continue;
+      const n = got.get(l.id) || 0;
+      if (n !== l.qty) bad.push(`${l.name || l.id} : ${n} exemplaire(s) dans le panier pour ${l.qty} voulu(s)`);
+    }
+    if (Math.abs(sum - r.total) > eps) bad.push(`total ${r.total.toFixed(2)} au lieu de ${sum.toFixed(2)} (somme des commandes)`);
+    if (r.naive && r.total > r.naive.total + eps && !(r.short || []).length) bad.push(`plus cher (${r.total.toFixed(2)}) que « chaque carte au moins cher » (${r.naive.total.toFixed(2)})`);
+    return bad;
+  }
+
+  const api = { DEFAULTS, shipping, customs, trustee, optimize, verify, maxLetterCards, weightFor };
   if (typeof module !== 'undefined') module.exports = api;
   else root.Optimizer = api;
 })(typeof window !== 'undefined' ? window : globalThis);

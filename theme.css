@@ -699,6 +699,8 @@ html[data-theme=dark] .wn { background: rgba(14,20,36,.97); border: 1px solid rg
 .banner-gain { margin-top: 6px; padding: 6px 10px; border-radius: 8px; font-size: 13px; color: #16a34a; background: rgba(34,197,94,.12); border-left: 3px solid #22c55e; }
 html[data-theme=dark] .banner-gain { color: #4ade80; }
 .banner-gain.same { color: var(--mut); background: rgba(148,163,184,.1); border-left-color: #94a3b8; }
+.banner-gain.worse { color: #dc2626; background: rgba(239,68,68,.1); border-left-color: #ef4444; }
+html[data-theme=dark] .banner-gain.worse { color: #f87171; }
 .si p { margin: 0 0 10px; font-size: 14px; line-height: 1.45; }
 .si ol { margin: 0 0 10px; padding-left: 20px; display: flex; flex-direction: column; gap: 10px; }
 .si ol li { padding-left: 4px; }
@@ -897,10 +899,13 @@ html.pk-open, html.pk-open body { overflow: hidden; }
 #dkPick .pk-card.na .pk-sleeve { filter: grayscale(.85) brightness(.55); }
 #dkPick .pk-card.picked .pk-sleeve { animation: pkPick .45s ease forwards; }
 @keyframes pkPick { 45% { transform: translateY(-26px) scale(1.16); box-shadow: 0 0 60px rgba(242,195,107,.95), 0 0 0 3px #f2c36b; } 100% { transform: translateY(-70px) scale(.55); opacity: 0; } }
-#dkPick .pk-lbl { position: relative; z-index: 7; display: flex; flex-direction: column; align-items: center; gap: 1px; margin-top: 8px; text-align: center; min-width: 0; }
+#dkPick .pk-lbl { position: relative; z-index: 7; display: flex; flex-direction: column; align-items: center; gap: 2px; margin-top: 8px; text-align: center; width: 100%; min-width: 0; }
 #dkPick .pk-price { font-size: 17px; font-weight: 800; color: #fff; letter-spacing: .01em; }
 #dkPick .pk-card.na .pk-price { font-size: 14px; color: rgba(255,255,255,.45); font-weight: 600; }
-#dkPick .pk-nm { display: block; max-width: 100%; font-size: 12.5px; color: rgba(244,239,228,.66); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#dkPick .pk-nm { display: flex; justify-content: center; max-width: calc(100% - 14px); font-size: 12.5px; line-height: 1.3; color: rgba(244,239,228,.66); white-space: nowrap; }
+#dkPick .pk-nm > span { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#dkPick .pk-nm .pk-n1 { flex: 0 1 auto; margin-right: .3em; }
+#dkPick .pk-nm .pk-n2 { flex: 0 0 auto; max-width: 100%; }
 #dkPick .pk-tags { display: flex; flex-wrap: wrap; justify-content: center; gap: 3px; margin-top: 2px; pointer-events: none; }
 #dkPick .pk-tag { font-size: 10.5px; font-weight: 750; padding: 1px 7px; line-height: 1.4; border-radius: 999px; background: rgba(12,14,22,.86); border: 1px solid rgba(255,255,255,.2); box-shadow: 0 3px 8px rgba(0,0,0,.45); }
 #dkPick .pk-tag.cheap { color: #ffd27a; border-color: rgba(255,210,122,.5); }
