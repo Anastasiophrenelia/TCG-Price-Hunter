@@ -44,7 +44,7 @@ Works with every card sold on Cardmarket: Riftbound, Pokémon, Magic, One Piece,
 
 ## 🆕 What's new in 1.47
 
-- **🎴 Binder fix**: no more thin line across the top of the cards in the "Choose myself" binder.
+- **🎴 New binder look**: the "Choose myself" binder gets fabric folds on the spine and real metal binder rings (spread out to fit the binder size), and the thin line across the top of the cards is gone.
 
 **New in 1.46:**
 

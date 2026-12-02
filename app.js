@@ -3219,7 +3219,7 @@ const WN_13 = [
 // Historique complet : toutes les nouveautés, version par version (la plus récente en haut)
 const CHANGELOG = [
   ['1.47', [
-    ['🎴 Classeur', "Plus de petite ligne qui traversait le haut des cartes dans le classeur « Choisir moi-même »."],
+    ['🎴 Classeur', "Nouveau look du classeur « Choisir moi-même » : plus de ligne qui traversait les cartes, plis de tissu sur la reliure et vrais anneaux de classeur en métal."],
   ]],
   ['1.46', [
     ['🔑 Pas connecté à Cardmarket', "Si tu n'es pas connecté à Cardmarket pendant un scan, un import de deck, une comparaison ou un ajout au panier, tout se met en pause : la page Cardmarket passe devant pour que tu te connectes, puis ça reprend tout seul."],
