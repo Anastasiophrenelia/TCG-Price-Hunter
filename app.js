@@ -502,6 +502,8 @@ async function request(url, form, slow = false) {
       throw new Error('stop');
     }
     if (/^\s*Please login to continue/i.test(t)) return { login: true };
+    // pas connecté à Cardmarket (formulaire de connexion dans la page) : tout se met en pause jusqu'à ce que tu te connectes
+    if (job.active && !form && res.status === 200 && pageLoggedOut(t)) { await waitLogin(url); continue; }
     if (probe) { job.probe = false; job.challenges = 0; if (bannerKey === 'captcha-wait') banner(null); } // la requête test est passée : tout le monde repart
     return res;
   }
@@ -510,6 +512,46 @@ async function request(url, form, slow = false) {
 
 // Captcha : la page Cardmarket "porte" passe devant toi (pas de nouvel onglet), tu coches la case, tout reprend
 let challengePromise = null;
+// page Cardmarket vue par quelqu'un qui n'est pas connecté : formulaire « User_Login » avec identifiant + mot de passe
+const pageLoggedOut = (html) => /PostGetAction\/User_Login/.test(html) && /name=["']username["']/.test(html);
+let loginPromise = null;
+function waitLogin(url) {
+  if (loginPromise) return loginPromise;
+  loginPromise = (async () => {
+    job.loginWait = true;
+    if (typeof renderProgress === 'function') try { renderProgress(); } catch {}
+    banner(T('🔑 Tu n\'es pas connecté à Cardmarket : connecte-toi dans la page Cardmarket qui vient de passer devant. Tout est en pause et reprend tout seul dès que tu es connecté.'), 'login-wait');
+    let tabId = job.workerTab;
+    try { if (tabId == null || !(await chrome.tabs.get(tabId))) tabId = null; } catch { tabId = null; }
+    if (tabId == null) {
+      const t = await chrome.tabs.create({ url: url || ORIGIN + '/fr', active: true, pinned: true, windowId: job.appTab ? job.appTab.windowId : undefined });
+      tabId = job.workerTab = t.id;
+      try { await chrome.tabs.update(tabId, { autoDiscardable: false }); } catch {}
+    } else await chrome.tabs.update(tabId, { active: true, url: url || ORIGIN + '/fr' }).catch(() => {});
+    const t0 = Date.now();
+    let ok = false;
+    try {
+      while (job.active && Date.now() - t0 < 900000) { // 15 min max
+        await sleep(3000);
+        if (!job.active) break;
+        const tab = await chrome.tabs.get(tabId).catch(() => null);
+        if (!tab) { job.workerTab = null; break; }
+        if (tab.status !== 'complete') continue;
+        const r = await rawFetch(url).catch(() => null);
+        if (r && r.status === 200 && !pageLoggedOut(r.text || '')) { ok = true; break; }
+      }
+    } finally {
+      job.loginWait = false;
+      loginPromise = null;
+      if (!ok && job.active) { job.stopReason = T('Tu n\'es pas connecté à Cardmarket : arrêté. Connecte-toi sur cardmarket.com puis relance.'); job.queue.length = 0; job.active = false; }
+      await backToApp();
+      banner(ok && job.active ? T('✅ Connecté : ça reprend…') : null, ok ? 'login-ok' : undefined);
+      if (ok) setTimeout(() => { if (bannerKey === 'login-ok') banner(null); }, 4000);
+    }
+    if (!ok) throw new Error('stop');
+  })();
+  return loginPromise;
+}
 function solveChallenge(url) {
   if (challengePromise) return challengePromise;
   challengePromise = (async () => {
@@ -3176,6 +3218,12 @@ const WN_13 = [
 ];
 // Historique complet : toutes les nouveautés, version par version (la plus récente en haut)
 const CHANGELOG = [
+  ['1.46', [
+    ['🔑 Pas connecté à Cardmarket', "Si tu n'es pas connecté à Cardmarket pendant un scan, un import de deck, une comparaison ou un ajout au panier, tout se met en pause : la page Cardmarket passe devant pour que tu te connectes, puis ça reprend tout seul."],
+    ['📥 Choisir moi-même', "Nouveau mode d'import de deck (les 4 jeux) : pour chaque carte, toutes ses versions sur Cardmarket (même carte, autre édition ou illustration, d'après « Montrer les éditions ») sont rangées dans un classeur, de la moins chère en haut à gauche à la plus chère. Survole une carte : elle se soulève et tu vois l'écart de prix avec toutes les autres. Clique pour la choisir, puis la carte suivante."],
+    ['📥 Decks Yu-Gi-Oh!', "Import YGOPRODeck : choix séparé de l'Extra Deck et du Side Deck (le Main Deck est toujours importé). Toutes les éditions de chaque carte sur Cardmarket sont lues sur YGOPRODeck : la version la moins chère est trouvée même quand le nom est écrit autrement sur Cardmarket, et les tokens ou cartes au nom proche sont ignorés."],
+    ['📥 Énergies Pokémon', "Import Limitless : chaque carte est retrouvée grâce à son lien exact sur Cardmarket (donné par sa fiche Limitless). Les énergies de base (ex. Grass Energy MEE 9 = Basic Grass Energy V2 sur Cardmarket) et les cartes rééditées prennent enfin la bonne version."],
+  ]],
   ['1.45', [
     ['💶 Trustee Service', "Les frais Trustee Service de Cardmarket (envois suivis) sont estimés et comptés dans le meilleur panier, chaque commande, l'ajout au panier et la comparaison : 0,5 % de la valeur des articles, 1 % si l'envoi n'est pas assuré (lettre suivie), 0 % au-delà de 100 € en envoi assuré chez un vendeur pro, arrondi au centime supérieur par commande. Après l'ajout au panier, le vrai total de ton panier Cardmarket (Trustee compris) s'affiche."],
     ['📥 Decks Pokémon', "Import depuis la page d'un archétype Limitless (limitlesstcg.com/decks/284) : la liste moyenne des joueurs (60 cartes) est importée."],

@@ -9,7 +9,7 @@ const DECK_SITES = {
     { name: 'Riftdecks', host: 'riftdecks.com', origin: 'https://riftdecks.com/*', url: 'https://riftdecks.com/riftbound-decks', ex: 'https://riftdecks.com/riftbound-metagame/…', parse: (h, side) => parseRiftdecks(h, side) },
   ],
   YuGiOh: [
-    { name: 'YGOPRODeck', host: 'ygoprodeck.com', origin: 'https://ygoprodeck.com/*', url: 'https://ygoprodeck.com/category/format/tournament%20meta%20decks', ex: 'https://ygoprodeck.com/deck/…', exact: false, parse: (h, side) => parseYgopro(h, side) },
+    { name: 'YGOPRODeck', host: 'ygoprodeck.com', origin: 'https://ygoprodeck.com/*', url: 'https://ygoprodeck.com/category/format/tournament%20meta%20decks', ex: 'https://ygoprodeck.com/deck/…', exact: false, parse: (h, side) => parseYgopro(h, side, deckState.extra !== false) },
   ],
   Pokemon: [
     { name: 'Limitless TCG', host: 'limitlesstcg.com', origin: 'https://limitlesstcg.com/*', url: 'https://limitlesstcg.com/decks', ex: 'https://limitlesstcg.com/decks/list/… ou https://limitlesstcg.com/decks/284', parse: (h) => parseLimitless(h),
@@ -23,7 +23,7 @@ const DECK_SITES = {
 const GAME_LABEL = { Riftbound: 'Riftbound', YuGiOh: 'Yu-Gi-Oh!', Pokemon: 'Pokémon', Magic: 'Magic' };
 const gameExact = (g) => (DECK_SITES[g] || []).some((x) => x.exact !== false);
 const DISCORD_URL = 'https://discord.gg/Vm8vfqznh2';
-let deckState = { game: 'Riftbound', mode: 'same', side: false, url: '' };
+let deckState = { game: 'Riftbound', mode: 'same', side: false, extra: true, url: '' };
 
 const dkNorm = (s) => String(s || '').toLowerCase().replace(/[’‘`´]/g, "'").replace(/[^a-z0-9']+/g, ' ').trim();
 const dkBase = (s) => dkNorm(String(s || '').replace(/\s*\((?:V\.\d+[^)]*)\)\s*$/i, ''));
@@ -82,14 +82,14 @@ function parseRiftdecks(html, withSide) {
   return cards.length ? { name: t.replace(/\s+by\s+.*$/i, '').trim() || t, cards } : null;
 }
 
-// YGOPRODeck : une image par exemplaire, data-cardname, dans #main_deck / #extra_deck / #side_deck
-function parseYgopro(html, withSide) {
+// YGOPRODeck : une image par exemplaire, data-cardname (+ data-card = numéro de la carte), dans #main_deck / #extra_deck / #side_deck
+function parseYgopro(html, withSide, withExtra = true) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const cards = [];
-  for (const [sel, section] of [['#main_deck', 'main'], ['#extra_deck', 'extra']].concat(withSide ? [['#side_deck', 'side']] : [])) {
-    const count = new Map();
-    doc.querySelectorAll(sel + ' [data-cardname]').forEach((el) => { const n = el.dataset.cardname.trim(); if (n) count.set(n, (count.get(n) || 0) + 1); });
-    for (const [name, qty] of count) cards.push({ qty, name, set: '', num: '', section });
+  for (const [sel, section] of [['#main_deck', 'main']].concat(withExtra ? [['#extra_deck', 'extra']] : [], withSide ? [['#side_deck', 'side']] : [])) {
+    const count = new Map(), ids = new Map();
+    doc.querySelectorAll(sel + ' [data-cardname]').forEach((el) => { const n = el.dataset.cardname.trim(); if (n) { count.set(n, (count.get(n) || 0) + 1); if (el.dataset.card) ids.set(n, el.dataset.card); } });
+    for (const [name, qty] of count) cards.push({ qty, name, set: '', num: '', section, ygo: ids.get(name) || '' });
   }
   const t = (doc.querySelector('h1')?.textContent || doc.title || '').replace(/\s*-\s*YGOPRODeck.*$/i, '').trim();
   return cards.length ? { name: t, cards } : null;
@@ -103,11 +103,26 @@ function parseLimitless(html) {
     const name = (el.dataset.name || el.querySelector('.card-name')?.textContent || '').trim();
     const raw = parseFloat(String(el.querySelector('.card-count')?.textContent || '1').replace(',', '.'));
     const qty = isFinite(raw) ? Math.round(raw) : 1;
-    if (name && qty > 0) cards.push({ qty, name, set: (el.dataset.set || '').toUpperCase(), num: el.dataset.number || '', section: el.dataset.type || '' });
+    const set = (el.dataset.set || '').toUpperCase(), num = el.dataset.number || '';
+    if (name && qty > 0) cards.push({ qty, name, set, num, section: el.dataset.type || '', lim: set && num ? `${set}/${num}` : '' });
   }
   const t = (doc.title || '').replace(/\s*[–-]\s*Limitless\s*$/i, '').replace(/\s*-\s*Cards$/i, '').trim();
   return cards.length ? { name: t, cards } : null;
 }
+// fiche d'une carte sur Limitless (/cards/MEE/9) : elle donne le lien exact de la carte sur Cardmarket (« Buy on Cardmarket »),
+// ex. Grass Energy MEE 9 -> /Pokemon/Products/Singles/Mega-Evolution-Energies/Basic-Grass-Energy-V2-MEE009 (nom Cardmarket différent)
+function parseLimitlessCard(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const a = doc.querySelector('a.card-buy-button.eur[href*="cardmarket.com"]') || doc.querySelector('tr.current a.card-price.eur[href*="cardmarket.com"]');
+  if (!a) return null;
+  let path = '';
+  try { path = new URL(a.getAttribute('href')).pathname; } catch { return null; }
+  if (!/\/Products\/Singles\//.test(path)) return null;
+  const slug = decodeURIComponent(path.split('/').pop() || '');
+  const name = slug.replace(/-V\d+(?=-|$)/i, '').replace(/-[A-Z0-9]{2,6}(?:en)?\d{1,4}[a-z]?$/, '').replace(/-/g, ' ').trim();
+  return { path, name };
+}
+const dkPathKey = (u) => String(u || '').replace(/^https?:\/\/[^/]+/, '').split('?')[0].split('/').slice(2).join('/').toLowerCase(); // sans la langue
 // MTGGoldfish : liste texte dans <input id="deck_input_deck"> (« 4 Llanowar Elves », puis « sideboard »)
 function parseGoldfish(html, withSide) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
@@ -226,6 +241,7 @@ function deckModal() {
       const t = e.target;
       if (t.name === 'dkmode') deckState.mode = t.value;
       if (t.id === 'dkSide') deckState.side = t.checked;
+      if (t.id === 'dkExtra') deckState.extra = t.checked;
       if (t.dataset.dkqty != null) { const x = deckResults[deckTab]?.rows[+t.dataset.dkqty]; if (x) { x.card.qty = Math.max(1, Math.min(99, Math.round(+t.value) || 1)); dkRerender(); } }
     });
     back.addEventListener('input', (e) => { if (e.target.id === 'dkUrl') deckState.url = e.target.value; });
@@ -252,9 +268,13 @@ function showDeckImport() {
     ${discordHint()}
     <div class="dk-step"><b>3.</b> ${esc(T('Quelles cartes ?'))}</div>
     ${gameExact(deckState.game) ? `<label class="dk-opt"><input type="radio" name="dkmode" value="same" ${deckState.mode === 'same' ? 'checked' : ''}> <span><b>${esc(T('Deck identique'))}</b><i>${esc(T('Exactement les mêmes versions (édition, numéro, illustration).'))}</i></span></label>` : ''}
-    <label class="dk-opt"><input type="radio" name="dkmode" value="cheap" ${deckState.mode === 'cheap' || !gameExact(deckState.game) ? 'checked' : ''}> <span><b>${esc(T('Le moins cher possible'))}</b><i>${esc(T('Pour chaque carte, la version la moins chère qui a le même nom (même effet, autre édition ou illustration).'))}</i></span></label>
+    <label class="dk-opt"><input type="radio" name="dkmode" value="cheap" ${deckState.mode === 'cheap' || (!gameExact(deckState.game) && deckState.mode !== 'pick') ? 'checked' : ''}> <span><b>${esc(T('Le moins cher possible'))}</b><i>${esc(T('Pour chaque carte, la version la moins chère qui a le même nom (même effet, autre édition ou illustration).'))}</i></span></label>
+    <label class="dk-opt"><input type="radio" name="dkmode" value="pick" ${deckState.mode === 'pick' ? 'checked' : ''}> <span><b>🎴 ${esc(T('Choisir moi-même'))}</b><i>${esc(T('Pour chaque carte, toutes ses versions (la même carte, autre édition ou illustration) dans un classeur, de la moins chère à la plus chère : tu choisis celle que tu veux.'))}</i></span></label>
     ${gameExact(deckState.game) ? '' : `<p class="dk-hint">${esc(TF('{s} ne donne pas l\'édition des cartes : l\'extension prend la version la moins chère de chaque carte.', { s: sites.map((x) => x.name).join(', ') }))}</p>`}
-    <label class="dk-opt sw"><input type="checkbox" id="dkSide" ${deckState.side ? 'checked' : ''}> <span>${esc(T('Inclure le sideboard'))}</span></label>
+    ${deckState.game === 'YuGiOh'
+    ? `<label class="dk-opt sw"><input type="checkbox" id="dkExtra" ${deckState.extra !== false ? 'checked' : ''}> <span>${esc(T('Inclure l\'Extra Deck'))}</span></label>
+    <label class="dk-opt sw"><input type="checkbox" id="dkSide" ${deckState.side ? 'checked' : ''}> <span>${esc(T('Inclure le Side Deck'))}</span></label>`
+    : `<label class="dk-opt sw"><input type="checkbox" id="dkSide" ${deckState.side ? 'checked' : ''}> <span>${esc(T('Inclure le sideboard'))}</span></label>`}
     <div class="wn-foot"><span class="dk-err" id="dkErr"></span><button class="btn primary" data-dkgo>${esc(T('Importer'))}</button></div>
   </div>`;
   back.hidden = false;
@@ -267,6 +287,9 @@ async function onDeckClick(e) {
   if (e.target.closest('[data-dkgo]')) return startDeckImport();
   if (e.target.closest('[data-dkback]')) return showDeckImport();
   if (e.target.closest('[data-dkadd]')) return addDeckToList();
+  const pr = e.target.closest('[data-dkpickrow]');
+  if (pr) { const x = deckResults[deckTab]?.rows[+pr.dataset.dkpickrow]; const gi = deckPickItems.findIndex((g) => g.rows.includes(x)); if (gi >= 0) return dkPicker(deckPickItems, 0, gi, true); return; }
+  if (e.target.closest('[data-dkrepick]')) { deckPickItems.forEach((g) => { g.done = false; }); return dkPicker(deckPickItems, 0); }
   if (e.target.closest('[data-dkstop]')) { if (job.kind === 'deck') job.active = false; }
   const kp = e.target.closest('[data-dkkeep]');
   if (kp) {
@@ -298,16 +321,20 @@ async function startDeckImport() {
     decks.push({ u, site });
   }
   deckState.url = lines.join('\n');
-  if (decks.some((d) => d.site.exact === false)) deckState.mode = 'cheap'; // pas d'édition sur ce site : forcément la moins chère
-  logAction(`Import de deck lancé : ${lines.length} lien(s) (${deckState.mode === 'cheap' ? 'le moins cher' : 'identique'}) : ${lines.join(' ')}`);
+  if (decks.some((d) => d.site.exact === false) && deckState.mode === 'same') deckState.mode = 'cheap'; // pas d'édition sur ce site : forcément la moins chère
+  logAction(`Import de deck lancé : ${lines.length} lien(s) (${deckState.mode === 'cheap' ? 'le moins cher' : deckState.mode === 'pick' ? 'choisi soi-même' : 'identique'}) : ${lines.join(' ')}`);
   // autorisation de lire les sites (demandée tout de suite, pendant le clic)
   let ok = true;
   try { ok = await chrome.permissions.request({ origins: [...new Set(decks.map((d) => d.site.origin || `https://${d.site.host}/*`))] }); } catch { ok = true; }
   if (!ok) return deckErr(TF('Il faut autoriser l\'extension à lire {s} pour importer le deck.', { s: [...new Set(decks.map((d) => d.site.name))].join(', ') }));
   const back = deckModal();
-  const progress = (txt, done, total) => {
+  // une seule barre pour tout l'import (lecture des fiches, recherches Cardmarket, versions) : elle ne repart jamais à zéro
+  const plan = { off: 0, total: 0, step: 0, steps: 0 };
+  const progress = (txt, done0, total0) => {
+    const total = plan.total || total0, done = Math.min(total || 0, plan.total ? plan.off + (done0 || 0) : done0);
+    const stepTxt = plan.steps > 1 && plan.step ? TF('Étape {a} sur {b}', { a: plan.step, b: plan.steps }) : '';
     back.innerHTML = `<div class="wn panel dk"><h2>📥 ${esc(T('Importer un deck'))}</h2>
-      <p>${esc(txt)}</p>${total ? `<div class="bar"><i style="width:${Math.round(100 * done / total)}%"></i></div><p class="dk-hint">${done} / ${total}</p>` : ''}
+      ${stepTxt ? `<p class="dk-step-n">${esc(stepTxt)}</p>` : ''}<p>${esc(txt)}</p>${total ? `<div class="bar"><i style="width:${Math.round(100 * done / total)}%"></i></div><p class="dk-hint">${done} / ${total}</p>` : ''}
       <div class="wn-foot"><span></span><button class="btn ghost" data-dkstop>${esc(T('Arrêter'))}</button></div></div>`;
   };
   // 1) tous les decks en même temps
@@ -328,10 +355,59 @@ async function startDeckImport() {
     }
     d.cards = [...byKey.values()];
   }
+  // 1 bis) Pokémon (Limitless) : la fiche de chaque carte donne son lien exact sur Cardmarket (énergies, cartes rééditées…)
+  const lims = [...new Set(good.flatMap((d) => d.cards.map((c) => c.lim).filter(Boolean)))];
+  {
+    const nYgo = new Set(good.flatMap((d) => d.cards.map((c) => c.ygo).filter(Boolean))).size, nNames = new Set(good.flatMap((d) => d.cards.map((c) => dkNorm(c.name)))).size;
+    const pick = deckState.mode === 'pick';
+    plan.total = lims.length + nYgo + nNames + (pick ? nNames : 0);
+    plan.steps = (lims.length ? 1 : 0) + (nYgo ? 1 : 0) + 1 + (pick ? 1 : 0);
+  }
+  if (lims.length) {
+    plan.step++; plan.off = 0;
+    const info = new Map(), lq = [...lims];
+    let ld = 0;
+    job.active = true; job.kind = 'deck';
+    progress(T('Lecture des cartes sur Limitless…'), 0, lims.length);
+    await Promise.all([0, 1, 2, 3].map(async () => {
+      while (lq.length && job.active) {
+        const k = lq.shift();
+        try { const r = await fetch(`https://limitlesstcg.com/cards/${k}`, { credentials: 'include' }); if (r.ok) { const x = parseLimitlessCard(await r.text()); if (x) info.set(k, x); } } catch { /* carte cherchée par son nom */ }
+        progress(T('Lecture des cartes sur Limitless…'), ++ld, lims.length);
+      }
+    }));
+    job.active = false; job.kind = '';
+    for (const d of good) for (const c of d.cards) { const x = info.get(c.lim); if (x) { c.cmPath = x.path; c.cmName = x.name; } }
+  }
+  // 1 ter) Yu-Gi-Oh! (YGOPRODeck) : toutes les éditions de chaque carte sur Cardmarket (liens + prix tendance), comme sur sa fiche
+  const ygos = [...new Set(good.flatMap((d) => d.cards.map((c) => c.ygo).filter(Boolean)))];
+  if (ygos.length) {
+    plan.step++; plan.off = lims.length;
+    const info = new Map(), yq = [...ygos];
+    let yd = 0;
+    job.active = true; job.kind = 'deck';
+    progress(T('Lecture des cartes sur YGOPRODeck…'), 0, ygos.length);
+    await Promise.all([0, 1, 2, 3].map(async () => {
+      while (yq.length && job.active) {
+        const id = yq.shift();
+        try {
+          const r = await fetch(`https://ygoprodeck.com/api/card/getCardPrices.php?cardname=${encodeURIComponent(id)}`, { credentials: 'include' });
+          const j = r.ok ? await r.json() : null;
+          const prints = (j && Array.isArray(j.cardmarket) ? j.cardmarket : []).map((x) => { try { return { path: new URL(x.set_url).pathname, trend: parseFloat(x.set_price) || 0 }; } catch { return null; } }).filter((x) => x && /\/Products\/Singles\//.test(x.path));
+          if (prints.length) info.set(id, prints);
+        } catch { /* carte cherchée par son nom seulement */ }
+        progress(T('Lecture des cartes sur YGOPRODeck…'), ++yd, ygos.length);
+      }
+    }));
+    job.active = false; job.kind = '';
+    for (const d of good) for (const c of d.cards) { const p = info.get(c.ygo); if (p) { c.cmPrints = p; c.cmKeys = new Set(p.map((x) => dkPathKey(x.path))); } }
+  }
+  const qk = (c) => dkNorm(c.name); // recherche avec le nom du site du deck ; le lien exact sert ensuite à reconnaître la bonne carte
   // 2) une recherche Cardmarket par nom de carte (une seule fois même si plusieurs decks l'ont), 3 à la fois
   const labels = new Map();
-  for (const d of good) for (const c of d.cards) if (!labels.has(dkNorm(c.name))) labels.set(dkNorm(c.name), c.name);
+  for (const d of good) for (const c of d.cards) if (!labels.has(qk(c))) labels.set(qk(c), c.name);
   const names = [...labels.keys()];
+  plan.step++; plan.off = lims.length + ygos.length;
   const cmLang = ['fr', 'en', 'de', 'es', 'it'].includes(I18N.getLang()) ? I18N.getLang() : 'en';
   const gamePath = deckState.game;
 
@@ -342,6 +418,7 @@ async function startDeckImport() {
     const w = job.pausedUntil - Date.now();
     if (w > 0) progress('⏸ ' + TF('Cardmarket freine (erreur 1015) : pause de {t}, l\'import repart tout seul plus doucement…', { t: fmtDur(Math.ceil(w / 1000)) }), job.done, names.length);
     else if (job.challenge) progress(T('🛡️ Captcha à valider dans l\'onglet ouvert…'), job.done, names.length);
+    else if (job.loginWait) progress(T('🔑 Connecte-toi à Cardmarket dans l\'onglet ouvert : l\'import est en pause et reprend tout seul.'), job.done, names.length);
   }, 1000);
   job.appTab = await chrome.tabs.getCurrent().catch(() => null);
   const found = {}; // nom normalisé -> lignes Cardmarket
@@ -361,6 +438,19 @@ async function startDeckImport() {
         if (cands.some((x) => dkKey(x.en) === dkKey(label) || dkKey(x.name) === dkKey(label))) break;
         if (part.length < 4) continue;
         cands = cands.concat(parse((await search(part)).text));
+      }
+      // lien exact connu (Limitless) mais absent des résultats de la recherche : on ouvre directement la fiche Cardmarket
+      for (const path of new Set(good.flatMap((d) => d.cards.filter((c) => c.cmPath && qk(c) === n).map((c) => c.cmPath)))) {
+        if (!job.active || cands.some((x) => dkPathKey(x.url) === dkPathKey(path))) continue;
+        const one = parseCmProduct((await request(ORIGIN + '/' + cmLang + '/' + path.split('/').slice(2).join('/'))).text || '');
+        if (one) cands.push(one);
+      }
+      // Yu-Gi-Oh! : aucune édition reconnue dans la recherche (nom écrit autrement) -> la fiche Cardmarket de l'édition la moins chère (prix tendance)
+      for (const c of good.flatMap((d) => d.cards.filter((x) => x.cmKeys && qk(x) === n))) {
+        if (!job.active || cands.some((x) => c.cmKeys.has(dkPathKey(x.url)) || dkKey(x.en) === dkKey(c.name) || dkKey(x.name) === dkKey(c.name))) continue;
+        const best = [...c.cmPrints].filter((x) => x.trend > 0).sort((a, b) => a.trend - b.trend)[0] || c.cmPrints[0];
+        const one = parseCmProduct((await request(ORIGIN + '/' + cmLang + '/' + best.path.split('/').slice(2).join('/'))).text || '');
+        if (one) cands.push(one);
       }
       found[n] = cands;
       job.done++;
@@ -382,15 +472,18 @@ async function startDeckImport() {
   deckResults = good.map((d) => {
     const rows = [], missing = [];
     for (const c of d.cards) {
-      const all = found[dkNorm(c.name)] || [];
+      const all = found[qk(c)] || [];
+      const byPath = c.cmPath ? all.find((x) => dkPathKey(x.url) === dkPathKey(c.cmPath)) : null; // lien exact (Limitless)
       // même nom (sans tenir compte des espaces), sinon même édition + même numéro (le numéro vient du site du deck)
-      let cands = all.filter((x) => dkKey(x.en) === dkKey(c.name) || dkKey(x.name) === dkKey(c.name));
-      const same = c.set && c.num ? all.find((x) => x.set === c.set && dkNumEq(x.num, c.num)) : null;
+      const nm = [c.name, c.cmName].filter(Boolean).map(dkKey);
+      let cands = all.filter((x) => nm.includes(dkKey(x.en)) || nm.includes(dkKey(x.name)) || (c.cmKeys && c.cmKeys.has(dkPathKey(x.url))));
+      const same = byPath || (c.set && c.num ? all.find((x) => x.set === c.set && dkNumEq(x.num, c.num)) : null);
       if (!cands.length && same) cands = all.filter((x) => dkKey(x.en) === dkKey(same.en));
+      if (byPath && !cands.includes(byPath)) cands.push(byPath);
       { const seen = new Set(); cands = cands.filter((x) => !seen.has(x.id) && seen.add(x.id)); }
       // Magic (MTGGoldfish) : l'édition est donnée par son nom ; sur Cardmarket elle est dans le lien (/Magic/Products/Singles/<Extension>/…)
       const slugOf = (x) => dkKey(((x.url || '').split('/')[5] || '').replace(/-/g, ' '));
-      const exact = c.set ? cands.filter((x) => x.set === c.set && dkNumEq(x.num, c.num)).sort((a, b) => a.price - b.price)[0] || null
+      const exact = byPath ? byPath : c.set ? cands.filter((x) => x.set === c.set && dkNumEq(x.num, c.num)).sort((a, b) => a.price - b.price)[0] || null
         : c.setName ? cands.filter((x) => slugOf(x) === dkKey(c.setName) || dkKey(x.expName) === dkKey(c.setName)).sort((a, b) => a.price - b.price)[0] || null : null;
       let pick = exact, approx = false;
       if (deckState.mode === 'cheap') {
@@ -407,9 +500,19 @@ async function startDeckImport() {
   deckUnread = bad.map((d) => d.u.href);
   logAction('Import de deck : ' + deckResults.map((r) => `« ${r.name} » ${r.rows.length} carte(s) trouvée(s)` + (r.missing.length ? `, introuvables : ${r.missing.map((c) => c.name + (c.set ? ` (${c.set} ${c.num})` : '')).join(', ')}` : '')).join(' · ') + (deckUnread.length ? ' · illisibles : ' + deckUnread.join(' ') : ''), deckUnread.length || deckResults.some((r) => r.missing.length) ? 'erreur' : 'info');
   deckTab = 0;
+  if (deckState.mode === 'pick' && deckResults.some((r) => r.rows.length)) {
+    const known = new Map();
+    for (const list of Object.values(found)) for (const x of list) if (x && x.url) known.set(dkPathKey(x.url), x);
+    plan.step++; plan.off = lims.length + ygos.length + names.length;
+    plan.total = plan.off + new Set(deckResults.flatMap((r) => r.rows.map((x) => x.after && dkPathKey(x.after.url)).filter(Boolean))).size;
+    const { items, err } = await dkPrepPick(cmLang, progress, known);
+    if (err) { logAction('Versions des cartes : ' + err, 'erreur'); banner(err); }
+    deckPickItems = items;
+    return dkPicker(items);
+  }
   showDeckResult();
 }
-let deckResults = [], deckTab = 0, deckUnread = [];
+let deckResults = [], deckTab = 0, deckUnread = [], deckPickItems = [];
 // version retenue : la moins chère, sauf si l'utilisateur garde la version d'origine pour cette carte
 const dkUse = (x) => (x.keep && x.before ? x.before : x.after);
 function dkRerender() { const sc = document.querySelector('#deckModal .dk-table')?.scrollTop || 0; showDeckResult(); const t = document.querySelector('#deckModal .dk-table'); if (t) t.scrollTop = sc; }
@@ -430,7 +533,7 @@ function showDeckResult() {
     return `<tr class="${changed ? 'chg' : ''}${alt && x.keep ? ' kept' : ''}"><td class="q"><input type="number" class="dk-qty" min="1" max="99" value="${x.card.qty}" data-dkqty="${i}" title="${esc(T('Nombre d\'exemplaires'))}"></td>
       ${cheap ? `<td class="im">${img(changed ? x.before : use)}</td><td class="ar">${changed ? '→' : ''}</td><td class="im">${changed ? img(x.after) : ''}</td>` : `<td class="im">${img(use)}</td>`}
       <td class="nm"><b>${esc(use.name)}</b><i>${esc([use.set || use.expName, use.num && '#' + use.num].filter(Boolean).join(' '))}${changed ? ` · ${esc(T('au lieu de'))} ${esc(x.before.set || x.before.expName)}${x.before.num ? ' #' + esc(x.before.num) : ''}` : ''}${x.approx && !cheap && (x.card.set || x.card.setName) ? ` · <span class="dk-approx" title="${esc(T('Cette édition n\'a pas été trouvée sur Cardmarket : version la moins chère du même nom'))}">${esc(TF('{s} introuvable : la moins chère', { s: [x.card.set || x.card.setName, x.card.num].filter(Boolean).join(' ') }))}</span>` : ''}</i></td>
-      ${cheap ? `<td class="kp">${keep}</td>` : ''}<td class="pr">${changed ? `<s>${pr(x.before)}</s> ` : ''}${pr(use)}${save > 0.004 ? `<em>−${euro(save)}</em>` : ''}</td><td class="dl"><button class="dk-del" data-dkdel="${i}" title="${esc(T('Retirer cette carte'))}">✕</button></td></tr>`;
+      ${cheap ? `<td class="kp">${keep}</td>` : ''}<td class="pr">${changed ? `<s>${pr(x.before)}</s> ` : ''}${pr(use)}${save > 0.004 ? `<em>−${euro(save)}</em>` : ''}</td><td class="dl">${r.mode === 'pick' && deckPickItems.some((g) => g.rows.includes(x) && (g.sorted || []).length > 1) ? `<button class="dk-del dk-repick" data-dkpickrow="${i}" title="${esc(T('Changer de version'))}">🎴</button>` : ''}<button class="dk-del" data-dkdel="${i}" title="${esc(T('Retirer cette carte'))}">✕</button></td></tr>`;
   };
   const before = sum((x) => x.before), after = sum(dkUse);
   const tabs = deckResults.length > 1 ? `<div class="chips dk-tabs">${deckResults.map((d, i) => `<span class="chip ${i === deckTab ? 'on' : ''}" data-dktab="${i}">${esc(d.name)}${d.missing.length ? ' ⚠' : ''}</span>`).join('')}</div>` : '';
@@ -439,13 +542,14 @@ function showDeckResult() {
     <h2>📥 ${esc(r.name)}</h2>
     ${tabs}
     ${deckUnread.length ? `<div class="dk-miss"><b>${esc(T('Deck(s) illisible(s) (le lien doit être public) :'))}</b> ${esc(deckUnread.join(', '))}</div>` : ''}
-    <p class="dk-hint">${esc(TF('{n} cartes trouvées sur Cardmarket', { n: nCards }))} · ${esc(cheap ? T('Le moins cher possible') : T('Deck identique'))} · ${esc(T('prix « à partir de » sur Cardmarket, tous états et langues'))}</p>
+    <p class="dk-hint">${esc(TF('{n} cartes trouvées sur Cardmarket', { n: nCards }))} · ${esc(cheap ? T('Le moins cher possible') : r.mode === 'pick' ? T('Choisi par toi') : T('Deck identique'))} · ${esc(T('prix « à partir de » sur Cardmarket, tous états et langues'))}</p>
     ${cheap && r.rows.some((x) => x.before) ? `<div class="dk-sum"><span>${esc(T('Avant'))} <b>${euro(before)}</b></span><span>→</span><span>${esc(T('Après'))} <b>${euro(after)}</b></span><span class="ok">${esc(T('Économie'))} <b>${euro(Math.max(0, before - after))}</b></span></div>` : ''}
     ${r.missing.length ? `<div class="dk-miss"><b>${esc(TF('{n} carte(s) introuvable(s) sur Cardmarket :', { n: r.missing.length }))}</b> ${esc(r.missing.map((c) => `${c.qty}× ${c.name}${c.set ? ` (${c.set} ${c.num})` : ''}`).join(', '))}
       <br>${esc(T('Signale-le sur le Discord pour qu\'on corrige ça.'))} <a href="${DISCORD_URL}" target="_blank" rel="noopener">Discord ↗</a></div>` : ''}
     <div class="dk-table">${r.rows.length ? `<table>${r.rows.map(line).join('')}</table>` : `<p class="dk-empty">${esc(T('Aucune carte dans ce deck.'))}</p>`}</div>
     ${cheap && r.rows.some((x) => x.before && x.before !== x.after) ? `<p class="dk-hint">${esc(T('Coche « Garder l\'original » sur une carte pour garder sa version du deck au lieu de la moins chère.'))}</p>` : ''}
     <div class="wn-foot"><button class="btn ghost" data-dkback>← ${esc(T('Retour'))}</button>
+      ${r.mode === 'pick' && deckPickItems.length ? `<button class="btn ghost" data-dkrepick>🎴 ${esc(T('Rechoisir les versions'))}</button>` : ''}
       <button class="btn primary" data-dkadd ${deckResults.some((d) => d.rows.length) ? '' : 'disabled'}>${esc(deckResults.length > 1 ? TF('Ajouter les {n} decks à ma liste (une catégorie par deck)', { n: deckResults.length }) : TF('Ajouter à ma liste (catégorie « {c} »)', { c: r.name }))}</button></div>
   </div>`;
   back.hidden = false;
@@ -478,3 +582,259 @@ function addDeckToList() {
 }
 
 document.getElementById('deckImport')?.addEventListener('click', showDeckImport);
+
+// ======================= 🎴 Choisir moi-même : le classeur de cartes =======================
+// Versions d'une carte = page « Montrer les éditions » de Cardmarket (/Cards/<carte>/Versions) : exactement la même carte
+// (mêmes effets, même couleur), autres éditions / illustrations. Pokémon : regroupées par attaques (Fantyrm « Petty Grudge, Bite »).
+const dkLangPath = (u, lang) => '/' + lang + '/' + String(u || '').replace(/^https?:\/\/[^/]+/, '').split('?')[0].split('/').filter(Boolean).slice(1).join('/');
+function parseCmVersions(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const out = [];
+  for (const a of doc.querySelectorAll('a.card[href*="/Products/Singles/"]')) {
+    const url = (a.getAttribute('href') || '').split('?')[0];
+    const im = a.querySelector('img');
+    const src = (im && (im.getAttribute('data-echo') || im.getAttribute('data-src') || im.getAttribute('src'))) || '';
+    const img = /^https?:/.test(src) ? src : '';
+    const id = (img.match(/\/(\d+)\/\1\.\w+$/) || img.match(/\/(\d+)\.\w+$/) || [])[1] || '';
+    const ps = [...a.querySelectorAll('.card-body p')];
+    const availP = ps.find((p) => p.classList.contains('text-lowercase'));
+    const priceP = ps.find((p) => /€|N\/A/.test(p.textContent)) || ps[ps.length - 1];
+    const verP = ps.find((p) => p !== availP && p !== priceP);
+    const price = dkPrice((priceP?.querySelector('b')?.textContent || priceP?.textContent || '').trim());
+    out.push({
+      id, url, img, name: (im?.getAttribute('alt') || '').trim(),
+      expName: (a.querySelector('h3 span')?.textContent || '').trim(),
+      set: (a.querySelector('.expansion-symbol')?.textContent || '').trim().toUpperCase(),
+      ver: (verP?.textContent || '').replace(/\s+/g, ' ').trim(),
+      avail: parseInt((availP?.textContent || '').replace(/\D/g, ''), 10) || 0,
+      price: isFinite(price) ? price : Infinity,
+    });
+  }
+  return out;
+}
+async function dkVersions(ref, lang) {
+  const res = await request(ORIGIN + dkLangPath(ref.url, lang));
+  if (res.login) throw new Error(T('tu n\'es pas connecté à Cardmarket'));
+  const doc = new DOMParser().parseFromString(res.text || '', 'text/html');
+  const v = [...doc.querySelectorAll('a[href*="/Cards/"]')].map((a) => (a.getAttribute('href') || '').split('?')[0]).find((h) => /\/Versions\/?$/.test(h));
+  if (!v) return null;
+  const res2 = await request(ORIGIN + v);
+  if (res2.login) throw new Error(T('tu n\'es pas connecté à Cardmarket'));
+  const list = parseCmVersions(res2.text || '');
+  return list.length ? list : null;
+}
+// une entrée par carte (même version de départ = même entrée, même si elle est dans 2 decks)
+async function dkPrepPick(lang, progress, known) {
+  const groups = new Map();
+  for (const r of deckResults) for (const x of r.rows) {
+    const ref = x.after;
+    if (!ref || !ref.url) continue;
+    const k = dkPathKey(ref.url);
+    if (!groups.has(k)) groups.set(k, { key: k, ref, deck: x.before || null, rows: [], name: (ref.name || x.card.name).replace(/\s*\(V\.\d+[^)]*\)\s*$/i, ''), qty: 0, versions: null, choice: null, done: false });
+    const g = groups.get(k);
+    g.rows.push(x); g.qty += x.card.qty;
+  }
+  const items = [...groups.values()];
+  Object.assign(job, { active: true, queue: [], running: new Map(), done: 0, total: items.length, failed: [], pausedUntil: 0, strikes: 0,
+    challenge: null, loggedOut: false, t0: Date.now(), durations: [], nextReq: 0, gap: baseGap() * 2, workerTab: null, workerOpened: 0,
+    lastErr: '', challenges: 0, probe: false, probeBusy: false, stopReason: '', pauseReason: '', kind: 'deck', cont: [], hit1015: false });
+  job.appTab = await chrome.tabs.getCurrent().catch(() => null);
+  const q = [...items];
+  let err = '';
+  const tick = setInterval(() => { if (job.loginWait) progress(T('🔑 Connecte-toi à Cardmarket dans l\'onglet ouvert : l\'import est en pause et reprend tout seul.'), job.done, items.length); else if (job.challenge) progress(T('🛡️ Captcha à valider dans l\'onglet ouvert…'), job.done, items.length); }, 1000);
+  const worker = async () => {
+    while (q.length && job.active && !err) {
+      const g = q.shift();
+      progress(TF('Recherche des versions de {c}…', { c: g.name }), job.done, items.length);
+      try { g.versions = await dkVersions(g.ref, lang); } catch (e) { if (/connect/i.test(e.message)) err = e.message; else if (e.message === 'stop') err = job.stopReason || T('import arrêté'); }
+      job.done++;
+    }
+  };
+  await Promise.all([worker(), worker()]);
+  clearInterval(tick);
+  job.active = false; job.kind = ''; job.running.clear();
+  if (job.workerTab != null) { chrome.tabs.remove(job.workerTab).catch(() => {}); job.workerTab = null; }
+  backToApp();
+  for (const g of items) {
+    let vs = g.versions && g.versions.length ? g.versions : [g.ref];
+    vs = vs.map((v) => { const k = known.get(dkPathKey(v.url)); return k ? { ...k, ...v, id: k.id || v.id, en: k.en || v.en || k.name, img: v.img || k.img, num: k.num || v.num } : { ...v, en: v.en || g.ref.en || '' }; })
+      .filter((v) => v.id);
+    if (!vs.some((v) => dkPathKey(v.url) === g.key)) vs.push(g.ref); // la version de départ est toujours proposée
+    const ok = (v) => v.avail > 0 && isFinite(v.price);
+    g.sorted = vs.sort((a, b) => (ok(b) - ok(a)) || (a.price - b.price));
+    g.cheapest = g.sorted.find(ok) || g.sorted[0];
+    if (g.sorted.length === 1) { g.choice = g.sorted[0]; g.done = true; } // une seule version : rien à choisir
+  }
+  return { items, err };
+}
+
+let pickState = null;
+function dkPicker(items, start, focus, only) {
+  for (const g of items) { // cartes retirées ou quantités changées dans le résultat du deck
+    g.rows = g.rows.filter((x) => deckResults.some((r) => r.rows.includes(x)));
+    g.qty = g.rows.reduce((a, x) => a + x.card.qty, 0);
+  }
+  const todo = items.map((g, i) => i).filter((i) => items[i].rows.length && (items[i].sorted || []).length > 1 && (!items[i].done || start === 0));
+  if (!todo.length) return dkPickFinish();
+  const order = only && todo.includes(focus) ? [focus] : todo; // 🎴 sur une carte du deck : juste cette carte
+  pickState = { items, order, pos: Math.max(0, order.indexOf(focus)), page: 0, hover: -1, dir: 1 };
+  let el = $('dkPick');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'dkPick';
+    el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true');
+    document.body.appendChild(el);
+    el.addEventListener('click', onPickClick);
+    // seule l'image de la carte réagit (survol + clic) ; le prix et le lien en dessous non
+    el.addEventListener('pointerover', (e) => { const h = e.target.closest('.pk-hit'); if (h && pickState) pickHover(+h.closest('.pk-card').dataset.pk); });
+    el.addEventListener('pointerout', (e) => { const h = e.target.closest('.pk-hit'); if (h && !h.contains(e.relatedTarget)) { const c = h.closest('.pk-card'); c.style.removeProperty('--rx'); c.style.removeProperty('--ry'); if (!e.relatedTarget || !e.relatedTarget.closest('.pk-hit')) pickHover(-1); } });
+    window.addEventListener('resize', () => { if (pickState && !el.hidden) { clearTimeout(el._rt); el._rt = setTimeout(() => renderPick(false), 120); } });
+    document.addEventListener('keydown', (e) => {
+      if (!pickState || el.hidden) return;
+      if (e.key === 'Escape') { e.preventDefault(); dkPickFinish(); }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); pickTurn(1); }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); pickTurn(-1); }
+      else if (e.key === 'Enter' && pickState.hover >= 0) { e.preventDefault(); pickChoose(pickState.hover); }
+    });
+  }
+  const dm = $('deckModal'); if (dm) dm.hidden = true;
+  el.hidden = false;
+  document.documentElement.classList.add('pk-open');
+  renderPick(true);
+}
+// classeur à pochettes (comme un vrai classeur 9 cases) : 3 colonnes, 3 rangées si l'écran est assez haut, sinon 2 ;
+// cartes de 150 à 200 px de large (jamais minuscules), le classeur ne prend pas toute la largeur de l'écran
+function pickLayout(n) {
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const two = vw >= 900;
+  const gap = 14, label = 50, pocketPad = 10, pagePad = 16, bookPad = 20, spine = two ? 56 : 0;
+  const maxBookW = Math.min(1360, vw * 0.88), availH = vh - 172;
+  const pageH = availH - bookPad * 2 - pagePad * 2;
+  const pageW = (two ? (maxBookW - bookPad * 2 - spine) / 2 : maxBookW - bookPad * 2) - pagePad * 2;
+  const make = (rows, cols) => {
+    const byH = Math.floor(((pageH - (rows - 1) * gap) / rows - label - pocketPad) * 63 / 88);
+    const byW = Math.floor((pageW - (cols - 1) * gap) / cols) - pocketPad;
+    const w = Math.min(232, byH, byW);
+    return { two, w, cell: w + pocketPad, h: Math.round(w * 88 / 63) + pocketPad + label, gap, cols, rows, perPage: cols * rows, perSpread: cols * rows * (two ? 2 : 1) };
+  };
+  // tout sur une double page si possible (cartes les plus grandes, le moins de pochettes vides), sinon le plus de cartes par page
+  const opts = [[3, 3], [2, 3], [3, 2], [2, 2], [1, 3], [1, 2]].map(([r, c]) => make(r, c)).filter((x) => x.w >= 140);
+  const fit = opts.filter((x) => x.perSpread >= n).sort((a, b) => (b.w - a.w) || (a.perSpread - b.perSpread));
+  let L = fit[0] || opts.sort((a, b) => b.perSpread - a.perSpread || b.w - a.w)[0] || null;
+  if (!L) { L = make(1, 1); L.w = Math.max(120, L.w); L.cell = L.w + pocketPad; L.h = Math.round(L.w * 88 / 63) + pocketPad + label; }
+  return { ...L, spreads: Math.ceil(n / L.perSpread) };
+}
+const pkPrice = (v) => (v && isFinite(v.price) && v.avail > 0 ? euro(v.price) : T('indisponible'));
+function renderPick(deal) {
+  const s = pickState, el = $('dkPick');
+  if (!s || !el) return;
+  const g = s.items[s.order[s.pos]], vs = g.sorted;
+  const L = pickLayout(vs.length);
+  s.L = L; s.page = Math.max(0, Math.min(s.page, L.spreads - 1)); s.hover = -1;
+  const first = s.page * L.perSpread, shown = vs.slice(first, first + L.perSpread);
+  const sel = g.choice ? dkPathKey(g.choice.url) : '', deckK = g.deck ? dkPathKey(g.deck.url) : '';
+  const card = (v, k) => {
+    const idx = first + k, na = !(v.avail > 0 && isFinite(v.price));
+    const tags = sel && dkPathKey(v.url) === sel ? `<span class="pk-tag sel">✓ ${esc(T('Ton choix'))}</span>` : '';
+    const sub = [v.ver, v.set || v.expName].filter(Boolean).join(' · ') || v.expName || '';
+    return `<div class="pk-card${na ? ' na' : ''}${sel && dkPathKey(v.url) === sel ? ' is-sel' : ''}" data-pk="${idx}" style="--d:${deal ? k * 28 : 0}ms">
+      <button class="pk-hit" aria-label="${esc([v.name, v.expName, na ? T('indisponible') : ''].filter(Boolean).join(' — '))}" ${na ? 'aria-disabled="true"' : ''}><span class="pk-pocket"><span class="pk-sleeve">${v.img ? `<img src="${esc(v.img)}" alt="${esc(v.name)}" loading="lazy" draggable="false">` : `<span class="pk-noimg">${esc(v.name)}</span>`}</span></span></button>
+      <span class="pk-lbl"><b class="pk-price" data-p="${esc(pkPrice(v))}">${esc(pkPrice(v))}</b><a class="pk-nm" href="${esc(ORIGIN + v.url)}" target="_blank" rel="noopener">${esc(v.name || sub)} ↗</a>${tags ? `<span class="pk-tags">${tags}</span>` : ''}</span>
+    </div>`;
+  };
+  const slots = (n) => '<span class="pk-slot"><span class="pk-pocket"></span></span>'.repeat(Math.max(0, n));
+  const pageHtml = (list, off) => `<div class="pk-page">${list.map((v, k) => card(v, k + off)).join('')}${slots(L.perPage - list.length)}</div>`;
+  const left = shown.slice(0, L.perPage), right = shown.slice(L.perPage);
+  const n = s.order.length, doneN = s.items.filter((x) => x.done).length;
+  el.innerHTML = `<div class="pk-top">
+      <div class="pk-title"><span class="pk-kicker">${esc(TF('Choisis ta version · carte {a} sur {b}', { a: s.pos + 1, b: n }))}</span>
+        <h2>${esc(g.name)}${g.qty > 1 ? ` <em>×${g.qty}</em>` : ''}</h2>
+        <span class="pk-cmp" id="pkCmp">${esc(TF('{n} versions · survole une carte pour comparer', { n: vs.length }))}</span></div>
+      <div class="pk-actions">
+        <button data-pkprev ${s.pos ? '' : 'disabled'}>← ${esc(T('Carte précédente'))}</button>
+        <button data-pkcheap>★ ${esc(T('La moins chère'))}</button>
+        <button data-pkrest title="${esc(T('Prendre la version la moins chère pour toutes les cartes qui restent'))}">${esc(T('Le reste au moins cher'))}</button>
+        <button data-pkclose class="x" title="${esc(T('Terminer (les cartes pas choisies gardent la version proposée)'))}">✕</button>
+      </div>
+      <div class="pk-prog" title="${esc(TF('{a} / {b} cartes choisies', { a: doneN, b: s.items.length }))}">${s.order.map((ix, k) => `<i class="${s.items[ix].done ? 'done' : ''}${k === s.pos ? ' cur' : ''}" data-pkgo="${k}" title="${esc(s.items[ix].name)}"></i>`).join('')}</div></div>
+    <div class="pk-book ${L.two ? 'two' : 'one'}${L.spreads > 1 ? ' paged' : ''} ${deal ? (s.dir > 0 ? 'turn-next' : 'turn-prev') : ''}" style="--w:${L.cell}px;--cw:${L.w}px;--h:${L.h}px;--cols:${L.cols};--gap:${L.gap}px">
+      ${L.spreads > 1 ? `<button class="pk-nav prev" data-pkpage="-1" ${s.page ? '' : 'disabled'} title="${esc(T('Page précédente'))}">‹</button>` : ''}
+      ${pageHtml(left, 0)}
+      ${L.two ? `<div class="pk-spine"><i></i><i></i><i></i></div>${pageHtml(right, L.perPage)}` : ''}
+      ${L.spreads > 1 ? `<button class="pk-nav next" data-pkpage="1" ${s.page < L.spreads - 1 ? '' : 'disabled'} title="${esc(T('Page suivante'))}">›</button>` : ''}
+    </div>
+    <div class="pk-foot">${L.spreads > 1 ? `<span class="pk-pages">${esc(TF('Pages {a} / {b}', { a: s.page + 1, b: L.spreads }))}</span>` : ''}
+      <span>${esc(T('De la moins chère (en haut à gauche) à la plus chère · clic = choisir · ← → tourner les pages · Échap = terminer'))}</span></div>`;
+}
+function pickHover(idx) {
+  const s = pickState, el = $('dkPick');
+  if (!s || !el) return;
+  const g = s.items[s.order[s.pos]], base = idx >= 0 ? g.sorted[idx] : null;
+  const okB = base && base.avail > 0 && isFinite(base.price);
+  s.hover = okB ? idx : -1;
+  el.classList.toggle('hovering', !!okB);
+  const cmp = $('pkCmp');
+  if (cmp) cmp.textContent = okB ? (g.qty > 1 ? TF('Avec cette carte : {p} × {q} = {t}', { p: euro(base.price), q: g.qty, t: euro(base.price * g.qty) }) : TF('Avec cette carte : {p}', { p: euro(base.price) })) + (base.expName ? ' · ' + base.expName : '')
+    : TF('{n} versions · survole une carte pour comparer', { n: g.sorted.length });
+  for (const c of el.querySelectorAll('.pk-card')) {
+    const v = g.sorted[+c.dataset.pk], d = c.querySelector('.pk-price');
+    if (!d) continue;
+    if (!okB || !(v.avail > 0 && isFinite(v.price))) { d.textContent = d.dataset.p; d.className = 'pk-price'; continue; }
+    const diff = Math.round((v.price - base.price) * 100) / 100;
+    if (+c.dataset.pk === idx || Math.abs(diff) < 0.005) { d.textContent = euro(0); d.className = 'pk-price zero'; continue; }
+    const tot = g.qty > 1 ? ` <small>(×${g.qty} ${diff > 0 ? '+' : '−'}${esc(euro(Math.abs(diff * g.qty)))})</small>` : '';
+    d.innerHTML = `${diff > 0 ? '+' : '−'}${esc(euro(Math.abs(diff)))}${tot}`;
+    d.className = 'pk-price ' + (diff > 0 ? 'up' : 'down');
+  }
+}
+function pickTurn(d) {
+  const s = pickState;
+  if (!s || !s.L || s.L.spreads < 2) return;
+  const p = Math.max(0, Math.min(s.L.spreads - 1, s.page + d));
+  if (p === s.page) return;
+  s.page = p; s.dir = d;
+  renderPick(true);
+}
+function pickChoose(idx) {
+  const s = pickState, el = $('dkPick');
+  const g = s.items[s.order[s.pos]], v = g.sorted[idx];
+  if (!v || !(v.avail > 0 && isFinite(v.price))) return;
+  g.choice = v; g.done = true;
+  const c = el.querySelector(`.pk-card[data-pk="${idx}"]`);
+  if (c) c.classList.add('picked');
+  el.classList.remove('hovering');
+  setTimeout(() => pickNext(1), 430);
+}
+function pickNext(d) {
+  const s = pickState;
+  s.pos += d; s.page = 0; s.dir = d;
+  if (s.pos >= s.order.length) return dkPickFinish();
+  if (s.pos < 0) s.pos = 0;
+  renderPick(true);
+}
+function onPickClick(e) {
+  const s = pickState;
+  if (!s) return;
+  const h = e.target.closest('.pk-hit');
+  if (h) return pickChoose(+h.closest('.pk-card').dataset.pk);
+  const pg = e.target.closest('[data-pkpage]');
+  if (pg) return pickTurn(+pg.dataset.pkpage);
+  if (e.target.closest('[data-pkprev]')) return pickNext(-1);
+  const go = e.target.closest('[data-pkgo]');
+  if (go) { const k = +go.dataset.pkgo; if (k !== s.pos) { s.dir = k > s.pos ? 1 : -1; s.pos = k; s.page = 0; renderPick(true); } return; }
+  if (e.target.closest('[data-pkcheap]')) { const g = s.items[s.order[s.pos]]; return pickChoose(g.sorted.indexOf(g.cheapest)); }
+  if (e.target.closest('[data-pkrest]')) { for (const i of s.order.slice(s.pos)) { const g = s.items[i]; if (!g.done) { g.choice = g.cheapest; g.done = true; } } return dkPickFinish(); }
+  if (e.target.closest('[data-pkclose]')) return dkPickFinish();
+}
+// fin : chaque carte du deck prend la version choisie (sinon celle proposée au départ)
+function dkPickFinish() {
+  for (const g of deckPickItems) {
+    const v = g.choice || g.ref;
+    for (const x of g.rows) { x.after = v; x.before = null; x.approx = false; x.keep = false; }
+  }
+  for (const r of deckResults) r.mode = 'pick';
+  pickState = null;
+  const el = $('dkPick'); if (el) { el.hidden = true; el.innerHTML = ''; el.classList.remove('hovering'); }
+  document.documentElement.classList.remove('pk-open');
+  showDeckResult();
+}

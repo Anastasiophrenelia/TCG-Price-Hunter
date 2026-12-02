@@ -53,15 +53,15 @@
   const tot = add(summary, T('Total en lettre suivie (Trustee compris)'), euro(res.tTotal + res.tTrust), 'tcgph-tracked', true);
   // valeurs brutes (sans Trustee) relues par la comparaison de l'extension, qui ajoute le Trustee elle-même
   Object.assign(tot.dataset, { total: res.tTotal, ship: res.tShip, wizTotal: res.total, orders: res.orders.length, trust: res.trust, tTrust: res.tTrust });
-  // dans chaque commande : Trustee Service + total avec Trustee, et le port en suivi quand il change
+  // dans chaque commande : rien de plus en hauteur (Cardmarket place les cartes des vendeurs à des positions fixes,
+  // une ligne de plus cache la liste des cartes) -> juste un petit 🔒 à côté du Total, le détail au survol
   for (const o of res.orders) {
-    const dl = o.card.querySelector('dl'); if (!dl) continue;
-    add(dl, T('Trustee Service estimé'), euro(o.trust), '', true);
-    add(dl, T('Total avec Trustee Service'), euro(o.value + o.ship + o.trust), '', true);
-    if (o.tShip - o.ship >= 0.005) add(dl, T('Frais de port en lettre suivie'), euro(o.tShip));
-    if (o.tShip - o.ship >= 0.005 || Math.abs(o.tTrust - o.trust) >= 0.005) {
-      add(dl, T('Trustee Service en lettre suivie'), euro(o.tTrust), '', true);
-      add(dl, T('Total en lettre suivie (Trustee compris)'), euro(o.value + o.tShip + o.tTrust), '', true);
-    }
+    const dds = o.card.querySelectorAll('dl dd'); const dd = dds[3]; if (!dd) continue;
+    const tip = [`${T('Trustee Service estimé')} : ${euro(o.trust)}`, `${T('Total avec Trustee Service')} : ${euro(o.value + o.ship + o.trust)}`];
+    if (o.tShip - o.ship >= 0.005 || Math.abs(o.tTrust - o.trust) >= 0.005) tip.push(`${T('Frais de port en lettre suivie')} : ${euro(o.tShip)}`, `${T('Trustee Service en lettre suivie')} : ${euro(o.tTrust)}`, `${T('Total en lettre suivie (Trustee compris)')} : ${euro(o.value + o.tShip + o.tTrust)}`);
+    const i = document.createElement('span');
+    i.textContent = '🔒'; i.className = 'tcgph-tip'; i.title = tip.join('\n');
+    i.style.cssText = 'cursor:help;font-size:.8em;margin-right:4px;opacity:.75';
+    dd.prepend(i);
   }
 })();
