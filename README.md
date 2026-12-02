@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://discord.gg/Vm8vfqznh2"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord"></a>
   <a href="https://ko-fi.com/anastasiophrenelia"><img src="https://img.shields.io/badge/Ko--fi-support%20the%20project-FF5E5B?style=flat-square&logo=kofi&logoColor=white" alt="Ko-fi"></a>
-  <img src="https://img.shields.io/badge/version-1.44-1b63e0?style=flat-square" alt="Version 1.44">
+  <img src="https://img.shields.io/badge/version-1.45-1b63e0?style=flat-square" alt="Version 1.45">
   <img src="https://img.shields.io/badge/license-all%20rights%20reserved-555?style=flat-square" alt="License">
 </p>
 
@@ -42,13 +42,16 @@ Works with every card sold on Cardmarket: Riftbound, Pokémon, Magic, One Piece,
 
 > ⚠️ Only add to your cart what you really plan to buy. Adding and removing cards over and over, or leaving them in the cart to hold them, can get your Cardmarket account banned.
 
-## 🆕 What's new in 1.44
+## 🆕 What's new in 1.45
 
-- **⚠ VPN / 4G warning only when needed**: the warning now only shows if your connection looks like a VPN or mobile data (checked when opening, when starting a scan and when you come back to the tab). "Got it" hides it for 12 hours for that connection.
+- **💶 Trustee Service**: Cardmarket's Trustee Service fee (tracked shipments) is now estimated and counted in the best basket, each order, adding to the cart and the Cardmarket comparison: 0.5% of the item value, 1% if the shipment isn't insured (tracked letter), 0% above €100 with insured shipping from a professional seller, rounded up to the cent per order. After adding to the cart, your real Cardmarket cart total (Trustee included) is shown.
+- **📥 Pokémon decks**: import from a Limitless archetype page (limitlesstcg.com/decks/284): the players' average list (60 cards) is imported.
+- **🗑 Empty cart**: "Empty my Cardmarket cart" empties the cart of every game in your list; if Cardmarket's button doesn't respond, lines are removed one by one.
 
 <details>
 <summary>🕘 Previous versions</summary>
 
+- **1.44**: the VPN / 4G warning only shows when your connection looks like a VPN or mobile data; "Got it" hides it for 12 hours for that connection.
 - **1.43**: "🆕 available" notice under the version number when a new version is out, with how to update on Firefox, Chrome or Edge (clickable about:addons and edge://extensions); VPN and 4G/5G warning (Cardmarket quickly blocks these connections with error 1015).
 - **1.42**: for sealed products (boosters, decks, boxes…), the shipping shown by the seller is used in the scan, the best basket, adding to the cart and the Cardmarket comparison (the equivalent tracked parcel when tracking is needed); sealed products are no longer left out by the minimum condition filter.
 - **1.41**: "Add all" first cleans your Cardmarket cart of what isn't in the best basket (you confirm) and only adds what's missing; if an offer is gone while adding, the best other offer (shipping included) is added right away; one-click alternatives without rescanning; "Empty my Cardmarket cart" button; "Total to pay" updated once everything is in your cart; foil option for Magic cards; the right Magic edition on MTGGoldfish imports.

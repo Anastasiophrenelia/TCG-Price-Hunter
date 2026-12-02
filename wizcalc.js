@@ -72,6 +72,15 @@
     return Math.max(ship, t);
   }
 
+  // méthode d'envoi qui correspond au port compté par Cardmarket (pour savoir si c'est suivi / une lettre -> Trustee Service)
+  function methodOf(n, value, ship, table, mustTrack) {
+    const O = root.Optimizer;
+    const w = O.weightFor ? O.weightFor(n) : 0;
+    const ok = (table || []).filter((m) => !m.virtual && Math.abs(m.price - ship) < 0.006 && (!n || m.maxWeight >= w) && value <= m.maxValue);
+    const m = ok.find((x) => !!x.tracked === !!mustTrack) || ok[0];
+    return m ? { cost: ship, name: m.name, tracked: mustTrack || m.tracked, letter: m.letter } : { cost: ship, name: '', tracked: mustTrack ? true : undefined };
+  }
+
   // doc = page des résultats ; getTable(idPays) -> tarifs officiels (pays -> pays de livraison) ou null
   async function compute(doc, getTable) {
     const orders = [];
@@ -85,16 +94,21 @@
       const nSealed = rows.filter(sealed).length;
       const n = rows.filter((tr) => !sealed(tr)).reduce((a, tr) => a + qtyOf(tr), 0) || (nSealed ? 0 : num(dds[0]) || 1);
       const cid = countryOf(card);
+      const must = mandatory(card);
+      let table = null;
+      try { table = cid ? await getTable(cid) : null; } catch {}
       let tShip = ship;
-      if (!mandatory(card) && n > 0) {
-        let table = null;
-        try { table = cid ? await getTable(cid) : null; } catch {}
-        tShip = trackedShip(n, value, ship, table);
-      }
-      orders.push({ card, cid, n, value, ship, tShip: Math.round(tShip * 100) / 100 });
+      if (!must && n > 0) tShip = trackedShip(n, value, ship, table);
+      // Trustee Service (pas dans le total du Shopping Wizard) : estimé avec la même règle que le meilleur panier
+      const O = root.Optimizer;
+      const sh0 = methodOf(n, value, ship, table, must);
+      const shT = tShip - ship > 0.005 ? { ...O.shipping(n, value, true, { ...O.DEFAULTS, alwaysTracked: false }, table && table.length ? table : null), cost: tShip } : { ...sh0, tracked: true };
+      const trust = O.trustee ? O.trustee(value, sh0) : 0, tTrust = O.trustee ? O.trustee(value, shT) : 0;
+      orders.push({ card, cid, n, value, ship, tShip: Math.round(tShip * 100) / 100, trust, tTrust });
     }
     const sum = (f) => Math.round(orders.reduce((a, o) => a + f(o), 0) * 100) / 100;
-    return { orders, value: sum((o) => o.value), ship: sum((o) => o.ship), total: sum((o) => o.value + o.ship), tShip: sum((o) => o.tShip), tTotal: sum((o) => o.value + o.tShip) };
+    return { orders, value: sum((o) => o.value), ship: sum((o) => o.ship), total: sum((o) => o.value + o.ship), tShip: sum((o) => o.tShip), tTotal: sum((o) => o.value + o.tShip),
+      trust: sum((o) => o.trust), tTrust: sum((o) => o.tTrust) };
   }
 
   const api = { compute, countryOf, trackedShip };

@@ -38,11 +38,30 @@
     const t0 = { cost: fix, name: 'Port du vendeur', fixed: true };
     if (!table || !table.length) return t0;
     const m = table.filter((x) => !x.virtual && Math.abs(x.price - fix) < 0.006).sort((a, b) => a.maxWeight - b.maxWeight)[0];
+    if (m) { t0.tracked = m.tracked; t0.letter = m.letter; t0.method = m.name; }
     if (!m || m.tracked) return t0;
     const need = tracked || value + fix > m.maxValue;
     if (!need) return t0;
     const t = table.filter((x) => !x.virtual && x.tracked && x.maxWeight >= m.maxWeight && value <= x.maxValue).sort((a, b) => a.price - b.price)[0];
-    return t && t.price > fix ? { cost: t.price, name: t.name, tracked: true } : t0;
+    return t && t.price > fix ? { cost: t.price, name: t.name, tracked: true, letter: t.letter } : t0;
+  }
+
+  // ===== Trustee Service de Cardmarket (frais payés par l'acheteur, par commande) =====
+  // Règle officielle (FAQ Cardmarket « Why do I have to pay a Trustee service fee? ») :
+  //  - seulement les commandes qui passent par le Trustee Service = les envois suivis ;
+  //  - 1 % de la valeur des articles si l'assurance de l'envoi est inférieure à la valeur (lettre seulement suivie, sans assurance) ;
+  //  - 0 % si la valeur dépasse 100 €, que l'envoi est assuré et que le vendeur est professionnel ;
+  //  - sinon 0,5 % de la valeur des articles.
+  // Arrondi au centime supérieur, commande par commande (vérifié : 24,49 € -> 0,13 € ; 115 € -> 0,58 €).
+  const INSURED_RE = /recommand|registered|einschreib|certificad|raccomandat|aangetekend|polecon|\br[123]\b|insured|assur|versichert|wert|value|valeur|declar/i;
+  function trustee(value, sh, pro) {
+    if (!(value > 0) || !sh || !(sh.cost > 0)) return 0;
+    const tracked = sh.tracked != null ? !!sh.tracked : value > 25; // port du vendeur sans méthode connue : suivi obligatoire au-delà de 25 €
+    if (!tracked) return 0;
+    const name = sh.method || sh.name || '';
+    const noIns = !!sh.letter && !INSURED_RE.test(name); // lettre suivie sans assurance
+    if (!noIns && pro && value > 100) return 0;
+    return Math.ceil(Math.round(value * (noIns ? 0.01 : 0.005) * 1e6) / 1e4) / 100;
   }
   function shipping(n, value, tracked, S, table, fix) {
     fix = +fix || 0;
@@ -59,24 +78,24 @@
       const ok = table.filter((m) => !m.virtual && m.maxWeight >= w && value <= m.maxValue && (!tracked || m.tracked));
       if (ok.length) {
         const b = ok.reduce((a, c) => (c.price < a.price ? c : a));
-        return { cost: b.price, name: b.name, tracked: b.tracked };
+        return { cost: b.price, name: b.name, tracked: b.tracked, letter: b.letter };
       }
       // trop lourd / trop cher pour un seul envoi : plusieurs envois du plus gros mode possible
       const cand = table.filter((m) => !m.virtual && (!tracked || m.tracked));
       if (cand.length) {
         const big = cand.reduce((a, c) => (c.maxWeight > a.maxWeight || (c.maxWeight === a.maxWeight && c.price < a.price) ? c : a));
         const k = Math.max(Math.ceil(w / big.maxWeight), isFinite(big.maxValue) ? Math.ceil(value / big.maxValue) : 1);
-        return { cost: k * big.price, name: `${k} × ${big.name}`, tracked: big.tracked };
+        return { cost: k * big.price, name: `${k} × ${big.name}`, tracked: big.tracked, letter: big.letter, method: big.name };
       }
       return { cost: 999, name: "pas d'envoi possible" };
     }
     const w = S.packW + n * S.cardW;
     if (w <= S.letterMaxW) {
-      if (!tracked && (!S.letterMaxValue || value <= S.letterMaxValue)) return { cost: S.letterPrice, name: 'Lettre' };
-      return { cost: S.trackedLetterPrice, name: 'Lettre suivie' };
+      if (!tracked && (!S.letterMaxValue || value <= S.letterMaxValue)) return { cost: S.letterPrice, name: 'Lettre', tracked: false, letter: true };
+      return { cost: S.trackedLetterPrice, name: 'Lettre suivie', tracked: true, letter: true };
     }
     const k = Math.ceil(w / S.parcelMaxW);
-    return { cost: k * S.parcelPrice, name: k > 1 ? `${k} colis suivis` : 'Colis suivi' };
+    return { cost: k * S.parcelPrice, name: k > 1 ? `${k} colis suivis` : 'Colis suivi', tracked: true, letter: false, method: 'Colis suivi' };
   }
 
   // douane / TVA à l'import (estimation) quand le vendeur est hors de ta zone douanière
@@ -125,6 +144,7 @@
 
   function buildProblem(lines, S) {
     const sellerTracked = new Map();
+    const sellerPro = new Map(); // vendeur professionnel (pas de Trustee au-delà de 100 € en envoi assuré)
     const sellerTable = new Map(); // vendeur -> tarifs officiels de son pays vers le tien (ou null)
     const sellerCustoms = new Map(); // vendeur -> règle de douane (ou null si même zone douanière)
     // vendeurs qui ont le plus de cartes de ta liste (probablement dans le panier) : on les essaie en priorité dans les répartitions
@@ -139,6 +159,7 @@
         if (!bySeller.has(k)) bySeller.set(k, []);
         bySeller.get(k).push(o);
         if (o.tracked) sellerTracked.set(k, true);
+        if (o.pro) sellerPro.set(k, true);
         if (!sellerTable.has(k)) sellerTable.set(k, S.shipTableFor ? S.shipTableFor(o.country) : null);
         if (!sellerCustoms.has(k)) sellerCustoms.set(k, S.customsFor ? S.customsFor(o.country) : null);
       }
@@ -181,7 +202,7 @@
       }
       return { ...line, options, fallback, nOffers: offers.length };
     });
-    return { L, sellerTracked, sellerTable, sellerCustoms };
+    return { L, sellerTracked, sellerPro, sellerTable, sellerCustoms };
   }
 
   // plus gros port affiché parmi les produits scellés d'une commande (fm : prix -> nombre de lignes), avec des changements en plus
@@ -200,11 +221,11 @@
       if (a.n <= 0 && !a.fm) agg.delete(seller); else agg.set(seller, a);
     };
     const addOpt = (o, sign) => o.parts.forEach((p) => add(p.seller, p.units, p.cost, sign, p.fx, p.fxu));
-    const shipOnly = (seller, n, value, fx) => shipping(n, value, !!P.sellerTracked.get(seller), S, P.sellerTable.get(seller), fx).cost;
-    // coût d'une commande en plus des cartes = port + douane éventuelle
-    const ship = (seller, n, value, fx) => { if (n <= 0 && !(fx > 0)) return 0; const c = shipOnly(seller, n, value, fx); return c + customs(value, c, P.sellerCustoms.get(seller)); };
+    const send = (seller, n, value, fx) => shipping(n, value, !!P.sellerTracked.get(seller), S, P.sellerTable.get(seller), fx);
+    // coût d'une commande en plus des cartes = port + douane éventuelle + Trustee Service
+    const ship = (seller, n, value, fx) => { if (n <= 0 && !(fx > 0)) return 0; const sh = send(seller, n, value, fx); return sh.cost + customs(value, sh.cost, P.sellerCustoms.get(seller)) + trustee(value, sh, P.sellerPro.get(seller)); };
     const shipOf = (seller) => { const a = agg.get(seller); return a ? ship(seller, a.n, a.value, fxMax(a.fm)) : 0; };
-    const split = (seller) => { const a = agg.get(seller); if (!a) return { ship: 0, duty: 0 }; const c = shipOnly(seller, a.n, a.value, fxMax(a.fm)); return { ship: c, duty: customs(a.value, c, P.sellerCustoms.get(seller)) }; };
+    const split = (seller) => { const a = agg.get(seller); if (!a) return { ship: 0, duty: 0, trust: 0 }; const sh = send(seller, a.n, a.value, fxMax(a.fm)); return { ship: sh.cost, duty: customs(a.value, sh.cost, P.sellerCustoms.get(seller)), trust: trustee(a.value, sh, P.sellerPro.get(seller)) }; };
     return { agg, add, addOpt, ship, shipOf, split };
   }
 
@@ -212,9 +233,9 @@
     const st = makeState(P, S);
     let items = 0;
     P.L.forEach((l, i) => { const o = assign[i]; if (!o) return; items += o.cost; st.addOpt(o, 1); });
-    let ship = 0, duty = 0;
-    for (const s of st.agg.keys()) { const x = st.split(s); ship += x.ship; duty += x.duty; }
-    return { items, ship, duty, total: items + ship + duty };
+    let ship = 0, duty = 0, trust = 0;
+    for (const s of st.agg.keys()) { const x = st.split(s); ship += x.ship; duty += x.duty; trust += x.trust; }
+    return { items, ship, duty, trust, total: items + ship + duty + trust };
   }
 
   // Recherche locale : changer l'option d'une carte (vendeur ou répartition), fermer une commande, regrouper, échanger
@@ -410,11 +431,12 @@
       const tracked = !!P.sellerTracked.get(o.seller);
       const sh = shipping(o.nc, o.items, tracked, S, P.sellerTable.get(o.seller), o.fix);
       const duty = customs(o.items, sh.cost, P.sellerCustoms.get(o.seller));
-      return { ...o, tracked, ship: sh.cost, shipName: sh.name, fixed: !!sh.fixed, duty, total: o.items + sh.cost + duty };
+      const trust = trustee(o.items, sh, P.sellerPro.get(o.seller));
+      return { ...o, tracked, ship: sh.cost, shipName: sh.name, fixed: !!sh.fixed, shipTracked: !!sh.tracked, duty, trust, total: o.items + sh.cost + duty + trust };
     }).sort((a, b) => b.lines.length - a.lines.length || a.total - b.total);
 
     // Regroupements vérifiés : pour chaque commande, peut-on tout envoyer chez un autre vendeur du panier ? (et pourquoi c'est plus cher)
-    const orderCost = (seller, n, value, fix) => { const sh = shipping(n, value, !!P.sellerTracked.get(seller), S, P.sellerTable.get(seller), fix); return { sh, duty: customs(value, sh.cost, P.sellerCustoms.get(seller)) }; };
+    const orderCost = (seller, n, value, fix) => { const sh = shipping(n, value, !!P.sellerTracked.get(seller), S, P.sellerTable.get(seller), fix); return { sh, duty: customs(value, sh.cost, P.sellerCustoms.get(seller)) + trustee(value, sh, P.sellerPro.get(seller)) }; };
     for (const a of orderList) {
       if (a.lines.some((x) => x.part)) continue;
       let note = null;
@@ -437,7 +459,7 @@
     const sum = (k) => orderList.reduce((t, o) => t + o[k], 0);
     return {
       settings: S,
-      total: sum('total'), items: sum('items'), ship: sum('ship'), duty: sum('duty'),
+      total: sum('total'), items: sum('items'), ship: sum('ship'), duty: sum('duty'), trust: sum('trust'),
       orders: orderList,
       naive,
       single: top.find((t) => t.covered === P.L.filter((l) => l.options.length).length && t.covered > 0) || null,
@@ -460,11 +482,12 @@
     return [...map.values()].map((t) => {
       const sh = shipping(t.nc, t.items, !!P.sellerTracked.get(t.seller), S, P.sellerTable.get(t.seller), t.fix);
       const duty = customs(t.items, sh.cost, P.sellerCustoms.get(t.seller));
-      return { ...t, ship: sh.cost, shipName: sh.name, duty, total: t.items + sh.cost + duty, tracked: !!P.sellerTracked.get(t.seller) };
+      const trust = trustee(t.items, sh, P.sellerPro.get(t.seller));
+      return { ...t, ship: sh.cost, shipName: sh.name, duty, trust, total: t.items + sh.cost + duty + trust, tracked: !!P.sellerTracked.get(t.seller) };
     }).sort((a, b) => b.covered - a.covered || a.total - b.total).slice(0, 30);
   }
 
-  const api = { DEFAULTS, shipping, customs, optimize, maxLetterCards, weightFor };
+  const api = { DEFAULTS, shipping, customs, trustee, optimize, maxLetterCards, weightFor };
   if (typeof module !== 'undefined') module.exports = api;
   else root.Optimizer = api;
 })(typeof window !== 'undefined' ? window : globalThis);

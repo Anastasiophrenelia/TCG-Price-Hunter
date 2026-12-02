@@ -12,7 +12,9 @@ const DECK_SITES = {
     { name: 'YGOPRODeck', host: 'ygoprodeck.com', origin: 'https://ygoprodeck.com/*', url: 'https://ygoprodeck.com/category/format/tournament%20meta%20decks', ex: 'https://ygoprodeck.com/deck/…', exact: false, parse: (h, side) => parseYgopro(h, side) },
   ],
   Pokemon: [
-    { name: 'Limitless TCG', host: 'limitlesstcg.com', origin: 'https://limitlesstcg.com/*', url: 'https://limitlesstcg.com/decks', ex: 'https://limitlesstcg.com/decks/list/…', parse: (h) => parseLimitless(h) },
+    { name: 'Limitless TCG', host: 'limitlesstcg.com', origin: 'https://limitlesstcg.com/*', url: 'https://limitlesstcg.com/decks', ex: 'https://limitlesstcg.com/decks/list/… ou https://limitlesstcg.com/decks/284', parse: (h) => parseLimitless(h),
+      // page d'un archétype (/decks/284, « Core Cards ») : la liste moyenne complète est sur /decks/284/cards
+      href: (u) => { const m = u.pathname.match(/^\/decks\/(\d+)\/?$/); if (m) u.pathname = '/decks/' + m[1] + '/cards'; return u.href; } },
   ],
   Magic: [
     { name: 'MTGGoldfish', host: 'mtggoldfish.com', origin: 'https://www.mtggoldfish.com/*', url: 'https://www.mtggoldfish.com/metagame/standard', ex: 'https://www.mtggoldfish.com/deck/…', parse: (h, side) => parseGoldfish(h, side) },
@@ -93,15 +95,17 @@ function parseYgopro(html, withSide) {
   return cards.length ? { name: t, cards } : null;
 }
 // Limitless TCG : <div class="decklist-card" data-set="TWM" data-number="128" data-name="Dreepy"><span class="card-count">4</span>
+// (sur la page /decks/284/cards d'un archétype, le nombre est une moyenne « 2.97 » : arrondi, les cartes à moins de 0,5 sont ignorées)
 function parseLimitless(html) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const cards = [];
   for (const el of doc.querySelectorAll('.decklist-card')) {
     const name = (el.dataset.name || el.querySelector('.card-name')?.textContent || '').trim();
-    const qty = parseInt(el.querySelector('.card-count')?.textContent, 10) || 1;
-    if (name) cards.push({ qty, name, set: (el.dataset.set || '').toUpperCase(), num: el.dataset.number || '', section: el.dataset.type || '' });
+    const raw = parseFloat(String(el.querySelector('.card-count')?.textContent || '1').replace(',', '.'));
+    const qty = isFinite(raw) ? Math.round(raw) : 1;
+    if (name && qty > 0) cards.push({ qty, name, set: (el.dataset.set || '').toUpperCase(), num: el.dataset.number || '', section: el.dataset.type || '' });
   }
-  const t = (doc.title || '').replace(/\s*[–-]\s*Limitless\s*$/i, '').trim();
+  const t = (doc.title || '').replace(/\s*[–-]\s*Limitless\s*$/i, '').replace(/\s*-\s*Cards$/i, '').trim();
   return cards.length ? { name: t, cards } : null;
 }
 // MTGGoldfish : liste texte dans <input id="deck_input_deck"> (« 4 Llanowar Elves », puis « sideboard »)
@@ -309,7 +313,7 @@ async function startDeckImport() {
   // 1) tous les decks en même temps
   progress(TF('Lecture de {n} deck(s)…', { n: decks.length }));
   job.active = true; job.kind = 'deck'; // pour pouvoir arrêter pendant la lecture
-  await Promise.all(decks.map(async (d) => { d.deck = await dkReadDeck(d.u.href, d.site, deckState.side); }));
+  await Promise.all(decks.map(async (d) => { d.deck = await dkReadDeck(d.site.href ? d.site.href(new URL(d.u.href)) : d.u.href, d.site, deckState.side); }));
   job.active = false; job.kind = '';
   const bad = decks.filter((d) => !d.deck || !d.deck.cards.length);
   if (bad.length === decks.length) { logAction('Import de deck : aucun deck lisible : ' + decks.map((d) => d.u.href).join(' '), 'erreur'); showDeckImport(); return deckErr(TF('Impossible de lire ce deck sur {s}. Vérifie le lien (il doit être public).', { s: bad[0].site.name })); }

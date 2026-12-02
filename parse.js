@@ -60,9 +60,14 @@
     // produits scellés (boosters, decks, boîtes…) : Cardmarket affiche le port de l'offre sous le prix -> on le garde tel quel
     const shipIco = r.querySelector('.col-offer .fonticon-shipping-methods') || r.querySelector('.fonticon-shipping-methods');
     const shipFix = shipIco ? parsePrice((shipIco.parentElement.querySelector('.ms-1') || shipIco.parentElement).textContent) : null;
+    // vendeur professionnel (badge « Professionnel » / « Powerseller ») : utile pour le Trustee Service (0 % au-delà de 100 € assurés)
+    const proTxt = [...r.querySelectorAll('.col-seller [aria-label], .col-seller [data-bs-original-title], .col-seller [title], .col-seller [class*="professional" i], .col-seller [class*="powerseller" i]')]
+      .map((e) => (e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('data-bs-original-title') || '') + ' ' + (e.getAttribute('title') || '') + ' ' + (e.getAttribute('class') || '')).join(' ');
+    const pro = /professionnel|professional|powerseller|gewerblich|profesional|professionale|profissional|zakelijk|zawodow/i.test(proTxt);
     return {
       seller,
       aid,
+      ...(pro ? { pro: 1 } : {}),
       ...(shipFix != null ? { ship: shipFix } : {}),
       price: parsePrice(priceEl && priceEl.textContent),
       qty: parseInt(r.querySelector('.amount-container .item-count')?.textContent, 10) || 1,

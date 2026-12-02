@@ -23,6 +23,7 @@ function note1015() {
   saveSettings();
 }
 const freq1015 = () => (settings.hits1015 || []).filter((d) => Date.now() - d < 7 * 864e5).length;
+const TRUST_TIP = "Trustee Service de Cardmarket : sur les envois suivis, Cardmarket garde ton paiement jusqu'à ce que tu confirmes la réception. Frais : 0,5 % de la valeur des articles (1 % si l'envoi n'est pas assuré, ex. lettre suivie ; 0 % au-delà de 100 € en envoi assuré chez un vendeur pro), arrondi au centime supérieur, par commande.";
 const VPN_WARN = () => T("⚠ VPN ou 4G/5G : tu ne peux pas utiliser l'extension. Cardmarket bloque les connexions en VPN ou en 4G/5G qui chargent trop de pages (leur adresse IP est partagée avec beaucoup d'autres personnes) : tu auras une erreur 1015, et le site te sera bloqué 20 à 40 minutes. Utilise ta connexion Wi-Fi ou fixe, sans VPN.");
 const VPN_SHORT = () => T("Tu es en VPN ou en 4G/5G ? C'est sans doute la cause : passe en Wi-Fi ou en connexion fixe, sans VPN.");
 const warn1015Text = () => TF('⚠ {n} erreur(s) 1015 ces 7 derniers jours : Cardmarket limite sans doute le nombre de pages que ton compte peut charger. Tant que cette limite est là, l\'extension ne pourra pas scanner normalement avec ce compte.', { n: freq1015() });
@@ -896,8 +897,18 @@ function cartAnswer(t) {
 }
 // Contenu de ton panier Cardmarket, lu par vendeur + carte : Set de « vendeur|/Jeu/Products/... »
 const cartKey = (seller, url) => String(seller || '').toLowerCase() + '|' + String(url || '').replace(/^https?:\/\/[^/]+/, '').replace(/^\/[a-z]{2}\//, '/').split(/[?#]/)[0];
+// totaux réels du panier Cardmarket (aperçu à droite) : port, Trustee Service, total
+let cartSummaryLast = null;
+function cartSummaryOf(doc) {
+  const t = (doc.body ? doc.body.textContent : '').replace(/\s+/g, ' ');
+  const last = (re) => { let m, v = null; re.lastIndex = 0; while ((m = re.exec(t))) v = parseEuro(m[m.length - 1]); return v; };
+  const trust = last(/Trustee Service\s*([\d.,]+)\s*€/g);
+  const total = last(/(?:Total|Totaal|Gesamt\w*|Summe|Razem|Suma)\s*([\d.,]+)\s*€/g);
+  return isFinite(total) && total > 0 ? { total, trust: isFinite(trust) ? trust : 0, date: Date.now() } : null;
+}
 async function cartIndex(lang, game) {
   const doc = docOf(await request(`${ORIGIN}/${lang}/${game}/ShoppingCart`));
+  try { cartSummaryLast = cartSummaryOf(doc); } catch { cartSummaryLast = null; }
   const sellerOf = (el) => { // le bloc d'envoi autour de la ligne : le seul lien vers un vendeur qu'il contient
     for (; el && el !== doc.body; el = el.parentElement) {
       const us = [...new Set([...el.querySelectorAll('a[href*="/Users/"]')].map((a) => decodeURIComponent(((a.getAttribute('href') || '').split('/Users/')[1] || '').split(/[/?#]/)[0])).filter(Boolean))];
@@ -927,33 +938,54 @@ async function cartIndex(lang, game) {
 // Vider TOUT le panier Cardmarket : clic sur son propre bouton « Vider le panier » (un seul clic), puis vérification
 async function clickEmptyCart(cartUrl) {
   await workerGo(cartUrl);
-  const tabId = await workerTab();
+  const rows = () => inWorker(() => document.querySelectorAll('tr[data-article-id]').length).catch(() => -1); // -1 : page en train de charger
+  if (await rows() === 0) return true; // déjà vide
+  // 1) le bouton « Vider le panier » de Cardmarket (formulaire Ajax « ShoppingCart_ClearShoppingCart », sans rechargement)
   const ok = await inWorker(() => {
     window.confirm = () => true;
-    const b = [...document.querySelectorAll('input[type="submit"], button[type="submit"]')].find((x) => !x.closest('tr') &&
+    const f = document.querySelector('form[data-ajax-action*="ClearShoppingCart" i], form.removeAllForm');
+    const b = (f && f.querySelector('[type="submit"]')) || [...document.querySelectorAll('input[type="submit"], button[type="submit"], button')].find((x) => !x.closest('tr') &&
       /vider le panier|empty (the )?(shopping )?cart|warenkorb leeren|vaciar (la )?cesta|svuota (il )?carrello|esvaziar|winkelwagen legen|opróżnij/i.test(x.value || x.title || x.textContent || ''));
     if (!b) return false;
     b.click();
     return true;
   }).catch(() => false);
-  if (!ok) return false;
-  await new Promise((resolve) => { // on laisse Cardmarket recharger la page
-    let seen = false;
-    const l = (id, info) => { if (id !== tabId) return; if (info.status === 'loading') seen = true; if (info.status === 'complete' && seen) done(); };
-    const done = () => { chrome.tabs.onUpdated.removeListener(l); clearTimeout(to); clearTimeout(to2); resolve(); };
-    chrome.tabs.onUpdated.addListener(l);
-    const to = setTimeout(done, 15000), to2 = setTimeout(() => { if (!seen) done(); }, 4000);
-  });
-  await sleep(800);
+  if (ok) for (let i = 0; i < 30; i++) { await sleep(500); if (await rows() === 0) break; } // on attend que les lignes disparaissent
+  await sleep(600);
+  await workerGo(cartUrl); // vérification sur la page rechargée
+  let left = await rows();
+  // 2) plan B : les vrais boutons 🗑 de chaque ligne, un par un
+  for (let k = 0, miss = 0; k < 400 && left !== 0 && job.active && miss < 3; k++) {
+    const id = await inWorker(() => {
+      window.confirm = () => true;
+      const trs = [...document.querySelectorAll('tr[data-article-id]')];
+      const tr = trs.find((t) => t.offsetParent !== null && t.querySelector('form [type="submit"], .fonticon-delete')) || trs.find((t) => t.querySelector('form [type="submit"], .fonticon-delete'));
+      const btn = tr && tr.querySelector('form [type="submit"], .fonticon-delete');
+      if (!btn) return null;
+      (btn.closest('button') || btn).click();
+      return tr.getAttribute('data-article-id');
+    }).catch(() => null);
+    if (!id) { miss++; await workerGo(cartUrl); left = await rows(); continue; }
+    busy(true, TF('Vidage de ton panier Cardmarket… ({n} ligne(s) restante(s))', { n: Math.max(0, left - 1) }));
+    let gone = false;
+    for (let w = 0; w < 15 && !gone; w++) { await sleep(400); gone = await inWorker((x) => !document.querySelector(`tr[data-article-id="${x}"]`), [id]).catch(() => false); }
+    if (!gone) { miss++; await workerGo(cartUrl); } else miss = 0;
+    await sleep(500);
+    left = await rows();
+  }
   await workerGo(cartUrl);
-  return !(await inWorker(() => !!document.querySelector('tr[data-article-id]')).catch(() => true)); // vide = réussi
+  return (await rows()) === 0; // vide = réussi
 }
 // bouton « 🗑 Vider mon panier Cardmarket »
 async function emptyCartButton() {
   if (job.active) return banner(T('Un scan ou un ajout est déjà en cours, attends la fin.'));
-  const it0 = lastResult?.lines[0] || Object.values(list)[0];
-  const [, lang, game] = new URL(ORIGIN + (it0?.url || '/fr/Riftbound/')).pathname.split('/');
-  const cartUrl = `${ORIGIN}/${lang}/${game}/ShoppingCart`;
+  // un panier par jeu sur Cardmarket : on vide celui de chaque jeu de ta liste (et du dernier résultat)
+  const carts = new Set();
+  for (const it of [...(lastResult?.lines || []), ...Object.values(list)]) {
+    try { const [, lang, game] = new URL(ORIGIN + (it?.url || '')).pathname.split('/'); if (lang && game) carts.add(`${ORIGIN}/${lang}/${game}/ShoppingCart`); } catch { /* adresse illisible */ }
+  }
+  if (!carts.size) carts.add(`${ORIGIN}/fr/Riftbound/ShoppingCart`);
+  const cartUrl = [...carts][0];
   if (!confirm(T('Vider entièrement ton panier Cardmarket ? Tous les articles, de tous les vendeurs, sont retirés (ça ne s\'annule pas).'))) return;
   Object.assign(job, { active: true, queue: [], running: new Map(), done: 0, total: 0, failed: [], pausedUntil: 0, strikes: 0,
     challenge: null, loggedOut: false, t0: Date.now(), durations: [], nextReq: 0, gap: CART_GAP, workerTab: null, workerOpened: 0,
@@ -961,7 +993,7 @@ async function emptyCartButton() {
   job.appTab = await chrome.tabs.getCurrent().catch(() => null);
   busy(true, T('Vidage de ton panier Cardmarket…'));
   let ok = false;
-  try { ok = await clickEmptyCart(cartUrl); } catch (e) { /* message ci-dessous */ }
+  try { ok = true; for (const u of carts) if (!(await clickEmptyCart(u))) ok = false; } catch (e) { ok = false; }
   job.active = false; job.kind = ''; busy(false);
   if (job.workerTab != null) { chrome.tabs.remove(job.workerTab).catch(() => {}); job.workerTab = null; }
   backToApp();
@@ -1350,6 +1382,7 @@ async function addToCart(orders, preset, mode) {
     (cartPreNote ? `<br>${cartPreNote.replace(/ <a href=[\s\S]*$/, '')} ` : '') +
     (already.length ? `<br>✔ ${esc(TF('{n} article(s) déjà dans ton panier : pas ajoutés une 2e fois.', { n: already.length }))} ` : '') +
     (replaced.length ? `<br>🔁 ${esc(TF('{n} offre(s) partie(s) remplacée(s) tout de suite (écart {d}) :', { n: replaced.length, d: (replaced.reduce((t, x) => t + x.extra, 0) >= 0 ? '+' : '−') + euro(Math.abs(replaced.reduce((t, x) => t + x.extra, 0))) }))} ${esc(replaced.slice(0, 6).map((x) => `${x.name} (${x.from} → ${x.to})`).join(', ') + (replaced.length > 6 ? ` +${replaced.length - 6}` : ''))} ` : '') +
+    (cartSummaryLast ? `<br>💶 ${esc(TF('Total de ton panier Cardmarket : {a} (dont Trustee Service {t}).', { a: euro(cartSummaryLast.total), t: euro(cartSummaryLast.trust) }))} ` : '') +
     `<a href="${ORIGIN}/fr/${encodeURIComponent(game)}/ShoppingCart" target="_blank">Ouvrir mon panier Cardmarket</a> pour vérifier et payer.` +
     (job.failed.length ? `<br>❌ ${job.failed.length} pas ajouté(s) au panier : la liste est à droite, dans « Pas ajoutés au panier ».` : '') +
     (job.stopReason ? `<br>⏹ ${esc(job.stopReason)}` : ''));
@@ -1580,8 +1613,9 @@ async function runCompare(opts = {}) {
         settings.cmWizard = { day: dayKey(), acct, used: Math.max(n, prev + 1) };
       } catch { settings.cmWizard = { day: dayKey(), acct, used: (settings.cmWizard?.day === dayKey() ? settings.cmWizard.used : 0) + 1 }; }
       saveSettings();
+      const tx = await wizardTrackedExtra(rd);
       results.push({ game, url: resUrl, wanted: parseInt(dd[0], 10) || 0, value: parseEuro(dd[1]), found: parseInt(dd[2], 10) || 0, ship: parseEuro(dd[3]), orders: parseInt(dd[4], 10) || 0, total: parseEuro(dd[5]), missing,
-        trackedExtra: await wizardTrackedExtra(rd) });
+        trackedExtra: tx.extra, trust: tx.trust, tTrust: tx.tTrust });
       logAction(`Shopping Wizard : ${euro(results.at(-1).total)}, en lettre suivie ${euro(results.at(-1).total + results.at(-1).trackedExtra)}`);
     }
   } catch (e) { error = e.message === 'stop' ? T('comparaison arrêtée') : e.message; }
@@ -1909,22 +1943,25 @@ async function importWizardOffers(rd) {
 // Pour comparer à règles égales quand « Toujours en lettre suivie » est coché, on regarde chaque commande qu'il propose
 // (pays du vendeur, nombre de cartes, valeur) et on calcule ce que coûterait le passage en envoi suivi.
 // Les vendeurs « envoi suivi obligatoire » sont déjà comptés en suivi par Cardmarket : rien à ajouter.
+// -> { extra (passage en suivi), trust (Trustee Service estimé), tTrust (Trustee si tout en suivi) }
 async function wizardTrackedExtra(rd) {
   // 1) la page des résultats (onglet de travail) affiche « Total en lettre suivie » (calculé par wizard.js) : on relit la valeur
   for (let i = 0; i < 24; i++) {
-    const v = await inWorker(() => { const e = document.getElementById('tcgph-tracked'); return e ? { t: +e.dataset.total, w: +e.dataset.wizTotal } : null; }).catch(() => null);
-    if (v && isFinite(v.t) && isFinite(v.w)) return Math.max(0, Math.round((v.t - v.w) * 100) / 100);
+    const v = await inWorker(() => { const e = document.getElementById('tcgph-tracked'); return e ? { t: +e.dataset.total, w: +e.dataset.wizTotal, tr: +e.dataset.trust, tt: +e.dataset.tTrust } : null; }).catch(() => null);
+    if (v && isFinite(v.t) && isFinite(v.w)) return { extra: Math.max(0, Math.round((v.t - v.w) * 100) / 100), trust: +v.tr || 0, tTrust: +v.tt || 0 };
     await sleep(500);
   }
   // 2) sinon, même calcul ici sur la page téléchargée
   try {
     const r = await CMWizard.compute(rd, (c) => loadShipTable(c, settings.myCountry));
-    if (r.orders.length) return Math.max(0, Math.round((r.tTotal - r.total) * 100) / 100);
+    if (r.orders.length) return { extra: Math.max(0, Math.round((r.tTotal - r.total) * 100) / 100), trust: r.trust || 0, tTrust: r.tTrust || 0 };
   } catch {}
-  return 0;
+  return { extra: 0, trust: 0, tTrust: 0 };
 }
 // total du Shopping Wizard tel qu'on le compare : + passage en suivi si « Toujours en lettre suivie » est coché
-const cmTotal = () => cmCompare.results.reduce((a, x) => a + x.total + (settings.alwaysTracked ? x.trackedExtra || 0 : 0), 0);
+// + Trustee Service estimé (le Shopping Wizard ne le compte pas, le meilleur panier et le vrai panier si)
+const cmTrust = (x) => (settings.alwaysTracked ? (x.tTrust || 0) : (x.trust || 0));
+const cmTotal = () => cmCompare.results.reduce((a, x) => a + x.total + (settings.alwaysTracked ? x.trackedExtra || 0 : 0) + cmTrust(x), 0);
 const cmTrackedExtra = () => (settings.alwaysTracked ? cmCompare.results.reduce((a, x) => a + (x.trackedExtra || 0), 0) : 0);
 
 // compteur : Cardmarket limite le Shopping Wizard à 10 utilisations par jour et par compte.
@@ -2005,6 +2042,7 @@ function compareTile(r, lines) {
     <div class="v" style="color:${diff > 0.005 ? 'var(--ok)' : diff < -0.005 ? '#f87171' : 'var(--mut)'}">${diff > 0.005 ? euro(diff) : diff < -0.005 ? '− ' + euro(-diff) : '0 €'}</div>
     <div class="k" style="margin-top:4px">${esc(TF('Shopping Wizard Cardmarket : {a}', { a: euro(cmT) }))} · ${links}</div>
     ${extra > 0.005 ? `<div class="k" style="margin-top:2px">${esc(TF('dont {a} pour passer ses envois en lettre suivie, comme ton panier', { a: euro(extra) }))}</div>` : ''}
+    ${(() => { const t = cmCompare.results.reduce((a, x) => a + cmTrust(x), 0); return t > 0.004 ? `<div class="k" style="margin-top:2px" title="${esc(T(TRUST_TIP))}">${esc(TF('dont {a} de Trustee Service estimé (le Shopping Wizard ne le compte pas)', { a: euro(t) }))}</div>` : ''; })()}
     ${missHtml}
     ${diff < -0.005 && !missHtml ? `<div class="k cmp-why">⚠ ${esc(wizardWhy(lines))}</div>` : ''}
     ${wizardHint()}
@@ -2417,7 +2455,7 @@ function renderBest() {
   h += `<div class="tiles">
     <div class="tile main"><div class="k">Total à payer</div><div class="v">${euro(shownTotal(r))}</div>${cartAdjOk() ? `<div class="k was">${esc(TF('avant les remplacements : {a}', { a: euro(cartAdj.base) }))}</div>` : ''}</div>
     <div class="tile"><div class="k">Cartes</div><div class="v">${euro(r.items)}</div><div class="k" style="margin-top:4px">${(() => { const nb = r.orders.reduce((a, o) => a + o.n, 0), nu = r.unavailable.length; return esc(TP(`${nb} carte${nb > 1 ? 's' : ''} dans le panier`, '{n} carte(s) dans le panier', { n: nb })) + (nu ? ' · ' + esc(TP(`${nu} introuvable${nu > 1 ? 's' : ''}`, '{n} introuvable(s)', { n: nu })) : ''); })()}</div></div>
-    <div class="tile"><div class="k">${TP(`Frais de port · ${r.orders.length} commande${r.orders.length > 1 ? 's' : ''}`, 'Frais de port · {n} commande(s)', { n: r.orders.length })}</div><div class="v">${euro(r.ship)}</div>${r.duty > 0.004 ? `<div class="k" style="margin-top:4px">${esc(TF('+ douane / TVA ≈ {a}', { a: euro(r.duty) }))}</div>` : ''}</div>
+    <div class="tile"><div class="k">${TP(`Frais de port · ${r.orders.length} commande${r.orders.length > 1 ? 's' : ''}`, 'Frais de port · {n} commande(s)', { n: r.orders.length })}</div><div class="v">${euro(r.ship)}</div>${r.duty > 0.004 ? `<div class="k" style="margin-top:4px">${esc(TF('+ douane / TVA ≈ {a}', { a: euro(r.duty) }))}</div>` : ''}${r.trust > 0.004 ? `<div class="k" style="margin-top:4px" title="${esc(T(TRUST_TIP))}">${esc(TF('+ Trustee Service ≈ {a}', { a: euro(r.trust) }))}</div>` : ''}</div>
     ${compareTile(r, lines)}
   </div>`;
 
@@ -2449,8 +2487,8 @@ function renderBest() {
       <div class="oh" data-toggle>
         <span class="chev">▾</span>
         <div><div class="who">${(() => { const c = countryId(o.lines[0]?.opt.picked[0]?.country || ''); return c ? `<span class="flag" title="${esc(cLabel(c, countryName(c)))}">${flagOf(c)}</span> ` : ''; })()}<a href="${esc(sellerUrl(o.seller, game))}" target="_blank">${esc(o.seller)}</a></div>
-          <div class="tags"><span class="tag">${TP(`${o.n} carte${o.n > 1 ? 's' : ''}`, '{n} carte(s)', { n: o.n })}</span><span class="tag ok"${o.fixed ? ` title="${esc(T('Port indiqué par le vendeur sur l\'offre (produit scellé : booster, deck, boîte…)'))}"` : ''}>${esc(o.fixed ? T('Port du vendeur') : o.shipName)} ${euro(o.ship)}</span>${o.tracked ? '<span class="tag warn">envoi suivi seulement</span>' : ''}${o.duty > 0.004 ? `<span class="tag warn" title="${esc(T('Vendeur hors de ta zone douanière : TVA à l\'import + droit de douane / frais de dédouanement (estimation)'))}">${esc(TF('douane ≈ {a}', { a: euro(o.duty) }))}</span>` : ''}</div></div>
-        <div class="tot"><b>${euro(o.total)}</b><span>${euro(o.items)} + port ${euro(o.ship)}${o.duty > 0.004 ? ` + ${esc(T('douane'))} ${euro(o.duty)}` : ''}</span></div>
+          <div class="tags"><span class="tag">${TP(`${o.n} carte${o.n > 1 ? 's' : ''}`, '{n} carte(s)', { n: o.n })}</span><span class="tag ok"${o.fixed ? ` title="${esc(T('Port indiqué par le vendeur sur l\'offre (produit scellé : booster, deck, boîte…)'))}"` : ''}>${esc(o.fixed ? T('Port du vendeur') : o.shipName)} ${euro(o.ship)}</span>${o.tracked ? '<span class="tag warn">envoi suivi seulement</span>' : ''}${o.duty > 0.004 ? `<span class="tag warn" title="${esc(T('Vendeur hors de ta zone douanière : TVA à l\'import + droit de douane / frais de dédouanement (estimation)'))}">${esc(TF('douane ≈ {a}', { a: euro(o.duty) }))}</span>` : ''}${o.trust > 0.004 ? `<span class="tag" title="${esc(T(TRUST_TIP))}">Trustee ${euro(o.trust)}</span>` : ''}</div></div>
+        <div class="tot"><b>${euro(o.total)}</b><span>${euro(o.items)} + port ${euro(o.ship)}${o.duty > 0.004 ? ` + ${esc(T('douane'))} ${euro(o.duty)}` : ''}${o.trust > 0.004 ? ` + Trustee ${euro(o.trust)}` : ''}</span></div>
         <button class="btn ghost sm" data-cart="${esc(o.seller)}" title="Ajouter seulement cette commande au panier Cardmarket">🛒 Ajouter</button>
       </div>
       <div class="ob"><table class="t fixed"><colgroup><col style="width:52%"><col style="width:20%"><col style="width:14%"><col style="width:14%"></colgroup>
@@ -3138,6 +3176,11 @@ const WN_13 = [
 ];
 // Historique complet : toutes les nouveautés, version par version (la plus récente en haut)
 const CHANGELOG = [
+  ['1.45', [
+    ['💶 Trustee Service', "Les frais Trustee Service de Cardmarket (envois suivis) sont estimés et comptés dans le meilleur panier, chaque commande, l'ajout au panier et la comparaison : 0,5 % de la valeur des articles, 1 % si l'envoi n'est pas assuré (lettre suivie), 0 % au-delà de 100 € en envoi assuré chez un vendeur pro, arrondi au centime supérieur par commande. Après l'ajout au panier, le vrai total de ton panier Cardmarket (Trustee compris) s'affiche."],
+    ['📥 Decks Pokémon', "Import depuis la page d'un archétype Limitless (limitlesstcg.com/decks/284) : la liste moyenne des joueurs (60 cartes) est importée."],
+    ['🗑 Vider le panier', "« Vider mon panier Cardmarket » vide le panier de chaque jeu de ta liste ; si le bouton de Cardmarket ne répond pas, les lignes sont retirées une par une."],
+  ]],
   ['1.44', [
     ['⚠ VPN / 4G seulement si besoin', "L'avertissement VPN / 4G ne s'affiche plus que si ta connexion ressemble à un VPN ou à des données mobiles (vérifié à l'ouverture, au lancement d'un scan et quand tu reviens sur l'onglet). « Compris » le cache 12 h pour cette connexion."],
   ]],
