@@ -22,6 +22,8 @@ const DECK_SITES = {
 };
 const GAME_LABEL = { Riftbound: 'Riftbound', YuGiOh: 'Yu-Gi-Oh!', Pokemon: 'Pokémon', Magic: 'Magic' };
 const gameExact = (g) => (DECK_SITES[g] || []).some((x) => x.exact !== false);
+// pendant le tuto, seul « Deck identique » est possible (les autres modes ouvrent d'autres fenêtres qui perdent le tuto)
+const dkTutoLock = () => { const t = document.getElementById('tuto'); return !!(t && !t.hidden && typeof TUTO_STEPS !== 'undefined' && typeof tutoStep !== 'undefined' && ['deck', 'deckGo', 'deckAdd'].includes((TUTO_STEPS[tutoStep] || {}).id)) && gameExact(deckState.game); };
 const DISCORD_URL = 'https://discord.gg/Vm8vfqznh2';
 let deckState = { game: 'Riftbound', mode: 'same', side: false, extra: true, url: '' };
 
@@ -205,6 +207,7 @@ function parseCmSearch(html) {
       avail: parseInt((row.querySelector('.col-availability')?.textContent || '').replace(/\D/g, ''), 10) || 0,
       price: isFinite(price) ? price : Infinity,
       img: /^https?:/.test(img) ? img : '',
+      shiny: !!row.querySelector('.is-foil') || /is-foil/.test(tip),
     });
   }
   return out;
@@ -216,6 +219,7 @@ function parseCmProduct(html) {
   const url = (doc.querySelector('meta[property="og:url"]')?.getAttribute('content') || doc.querySelector('link[rel=canonical]')?.getAttribute('href') || '').replace(/^https?:\/\/[^/]+/, '').split('?')[0];
   if (!id || !/\/Products\/Singles\//.test(url)) return null;
   const info = CMParse.productInfo(doc, url) || {};
+  if (info.shinyIds && typeof noteShiny === 'function') noteShiny(info.shinyIds);
   const dd = [...doc.querySelectorAll('dl dd')].map((x) => x.textContent.trim());
   const priceTxt = dd[4] && /€/.test(dd[4]) ? dd[4] : dd.find((x) => /€/.test(x)) || '';
   const parts = (info.sub || '').split(' - ');
@@ -223,7 +227,7 @@ function parseCmProduct(html) {
     id: String(id), url, name: info.name || '', en: parts.length > 1 ? parts.slice(1).join(' - ') : info.name || '',
     set: ((doc.title.match(/\(([A-Z0-9]+)\)/) || [])[1] || '').toUpperCase(), expName: dd[2] || parts[0] || '',
     num: /^\w{0,4}\d{1,3}[a-z*]?$/i.test(dd[1] || '') ? dd[1] : '', avail: parseInt((dd[3] || '').replace(/\D/g, ''), 10) || 0,
-    price: dkPrice(priceTxt), img: info.img || '',
+    price: dkPrice(priceTxt), img: info.img || '', shiny: !!info.shiny,
   };
 }
 function dkPrice(s) { const v = parseEuro(s); return isNaN(v) ? Infinity : v; }
@@ -239,7 +243,7 @@ function deckModal() {
     back.addEventListener('click', onDeckClick);
     back.addEventListener('change', (e) => {
       const t = e.target;
-      if (t.name === 'dkmode') deckState.mode = t.value;
+      if (t.name === 'dkmode') deckState.mode = dkTutoLock() ? 'same' : t.value;
       if (t.id === 'dkSide') deckState.side = t.checked;
       if (t.id === 'dkExtra') deckState.extra = t.checked;
       if (t.dataset.dkqty != null) { const x = deckResults[deckTab]?.rows[+t.dataset.dkqty]; if (x) { x.card.qty = Math.max(1, Math.min(99, Math.round(+t.value) || 1)); dkRerender(); } }
@@ -268,8 +272,9 @@ function showDeckImport() {
     ${discordHint()}
     <div class="dk-step"><b>3.</b> ${esc(T('Quelles cartes ?'))}</div>
     ${gameExact(deckState.game) ? `<label class="dk-opt"><input type="radio" name="dkmode" value="same" ${deckState.mode === 'same' ? 'checked' : ''}> <span><b>${esc(T('Deck identique'))}</b><i>${esc(T('Exactement les mêmes versions (édition, numéro, illustration).'))}</i></span></label>` : ''}
-    <label class="dk-opt"><input type="radio" name="dkmode" value="cheap" ${deckState.mode === 'cheap' || (!gameExact(deckState.game) && deckState.mode !== 'pick') ? 'checked' : ''}> <span><b>${esc(T('Le moins cher possible'))}</b><i>${esc(T('Pour chaque carte, la version la moins chère qui a le même nom (même effet, autre édition ou illustration).'))}</i></span></label>
-    <label class="dk-opt"><input type="radio" name="dkmode" value="pick" ${deckState.mode === 'pick' ? 'checked' : ''}> <span><b>🎴 ${esc(T('Choisir moi-même'))}</b><i>${esc(T('Pour chaque carte, toutes ses versions (la même carte, autre édition ou illustration) dans un classeur, de la moins chère à la plus chère : tu choisis celle que tu veux.'))}</i></span></label>
+    ${dkTutoLock() ? `<p class="dk-hint dk-lock">🎓 ${esc(T('Pendant le tuto, garde « Deck identique ». Les autres modes seront disponibles juste après.'))}</p>` : ''}
+    <label class="dk-opt${dkTutoLock() ? ' locked' : ''}"><input type="radio" name="dkmode" value="cheap" ${dkTutoLock() ? 'disabled' : ''} ${deckState.mode === 'cheap' || (!gameExact(deckState.game) && deckState.mode !== 'pick') ? 'checked' : ''}> <span><b>${esc(T('Le moins cher possible'))}</b><i>${esc(T('Pour chaque carte, la version la moins chère qui a le même nom (même effet, autre édition ou illustration).'))}</i></span></label>
+    <label class="dk-opt${dkTutoLock() ? ' locked' : ''}"><input type="radio" name="dkmode" value="pick" ${dkTutoLock() ? 'disabled' : ''} ${deckState.mode === 'pick' ? 'checked' : ''}> <span><b>🎴 ${esc(T('Choisir moi-même'))}</b><i>${esc(T('Pour chaque carte, toutes ses versions (la même carte, autre édition ou illustration) dans un classeur, de la moins chère à la plus chère : tu choisis celle que tu veux.'))}</i></span></label>
     ${gameExact(deckState.game) ? '' : `<p class="dk-hint">${esc(TF('{s} ne donne pas l\'édition des cartes : l\'extension prend la version la moins chère de chaque carte.', { s: sites.map((x) => x.name).join(', ') }))}</p>`}
     ${deckState.game === 'YuGiOh'
     ? `<label class="dk-opt sw"><input type="checkbox" id="dkExtra" ${deckState.extra !== false ? 'checked' : ''}> <span>${esc(T('Inclure l\'Extra Deck'))}</span></label>
@@ -321,6 +326,7 @@ async function startDeckImport() {
     decks.push({ u, site });
   }
   deckState.url = lines.join('\n');
+  if (dkTutoLock()) deckState.mode = 'same';
   if (decks.some((d) => d.site.exact === false) && deckState.mode === 'same') deckState.mode = 'cheap'; // pas d'édition sur ce site : forcément la moins chère
   logAction(`Import de deck lancé : ${lines.length} lien(s) (${deckState.mode === 'cheap' ? 'le moins cher' : deckState.mode === 'pick' ? 'choisi soi-même' : 'identique'}) : ${lines.join(' ')}`);
   // autorisation de lire les sites (demandée tout de suite, pendant le clic)
@@ -609,6 +615,7 @@ function parseCmVersions(html) {
       ver: (verP?.textContent || '').replace(/\s+/g, ' ').trim(),
       avail: parseInt((availP?.textContent || '').replace(/\D/g, ''), 10) || 0,
       price: isFinite(price) ? price : Infinity,
+      shiny: !!a.querySelector('.is-foil'), // cadre d'image « is-foil » = version brillante
     });
   }
   return out;
@@ -658,7 +665,7 @@ async function dkPrepPick(lang, progress, known) {
   backToApp();
   for (const g of items) {
     let vs = g.versions && g.versions.length ? g.versions : [g.ref];
-    vs = vs.map((v) => { const k = known.get(dkPathKey(v.url)); return k ? { ...k, ...v, id: k.id || v.id, en: k.en || v.en || k.name, img: v.img || k.img, num: k.num || v.num } : { ...v, en: v.en || g.ref.en || '' }; })
+    vs = vs.map((v) => { const k = known.get(dkPathKey(v.url)); return k ? { ...k, ...v, id: k.id || v.id, en: k.en || v.en || k.name, img: v.img || k.img, num: k.num || v.num, shiny: !!(v.shiny || k.shiny) } : { ...v, en: v.en || g.ref.en || '' }; })
       .filter((v) => v.id);
     if (!vs.some((v) => dkPathKey(v.url) === g.key)) vs.push(g.ref); // la version de départ est toujours proposée
     const ok = (v) => v.avail > 0 && isFinite(v.price);
@@ -726,11 +733,15 @@ function pickLayout(n) {
   return { ...L, spreads: Math.ceil(n / L.perSpread) };
 }
 // nom sur 1 ligne : le nom de la carte se raccourcit en premier (« … »), la version (ce qui change d'une carte à l'autre) reste lisible
-const pkName = (s) => {
+const pkFoil = (v) => !!(v && (v.shiny || (typeof isShinyId === 'function' && isShinyId(v.id))));
+const pkName = (s, foil) => {
   const m = /^(.*?)\s*(\([^()]*\))\s*$/.exec(String(s || ''));
-  return m && m[1] ? `<span class="pk-n1">${esc(m[1])}</span><span class="pk-n2">${esc(m[2])} ↗</span>` : `<span class="pk-n1">${esc(s)} ↗</span>`;
+  const star = foil ? `<i class="pk-foil" title="${esc(T('Version brillante (foil)'))}">★</i>` : '';
+  return m && m[1] ? `<span class="pk-n1">${star}${esc(m[1])}</span><span class="pk-n2">${esc(m[2])} ↗</span>` : `<span class="pk-n1">${star}${esc(s)} ↗</span>`;
 };
 const pkPrice = (v) => (v && isFinite(v.price) && v.avail > 0 ? euro(v.price) : T('indisponible'));
+// plusieurs exemplaires : « 0,74 € (×7 +5,18 €) » = prix d'un exemplaire, puis le total pour tous
+const pkPriceHtml = (v, q) => esc(pkPrice(v)) + (q > 1 && v && isFinite(v.price) && v.avail > 0 ? ` <small>(×${q} +${esc(euro(v.price * q))})</small>` : '');
 function renderPick(deal) {
   const s = pickState, el = $('dkPick');
   if (!s || !el) return;
@@ -744,8 +755,8 @@ function renderPick(deal) {
     const isSel = !!sel && dkPathKey(v.url) === sel;
     const sub = [v.ver, v.set || v.expName].filter(Boolean).join(' · ') || v.expName || '';
     return `<div class="pk-card${na ? ' na' : ''}${sel && dkPathKey(v.url) === sel ? ' is-sel' : ''}" data-pk="${idx}" style="--d:${deal ? k * 28 : 0}ms">
-      <button class="pk-hit" aria-label="${esc([v.name, v.expName, na ? T('indisponible') : ''].filter(Boolean).join(' — '))}" ${na ? 'aria-disabled="true"' : ''}><span class="pk-pocket"><span class="pk-sleeve">${v.img ? `<img src="${esc(v.img)}" alt="${esc(v.name)}" loading="lazy" draggable="false">` : `<span class="pk-noimg">${esc(v.name)}</span>`}</span></span></button>
-      <span class="pk-lbl"><b class="pk-price" data-p="${esc(pkPrice(v))}"${isSel ? ' data-sel="1"' : ''}>${isSel ? '<span class="pk-ok">✓</span> ' : ''}${esc(pkPrice(v))}</b><a class="pk-nm" href="${esc(ORIGIN + v.url)}" target="_blank" rel="noopener">${pkName(v.name || sub)}</a></span>
+      <button class="pk-hit" aria-label="${esc([v.name, v.expName, pkFoil(v) ? T('Version brillante (foil)') : '', na ? T('indisponible') : ''].filter(Boolean).join(' — '))}" ${na ? 'aria-disabled="true"' : ''}><span class="pk-pocket"><span class="pk-sleeve">${v.img ? `<img src="${esc(v.img)}" alt="${esc(v.name)}" loading="lazy" draggable="false">` : `<span class="pk-noimg">${esc(v.name)}</span>`}</span></span></button>
+      <span class="pk-lbl"><b class="pk-price" data-p="${esc(pkPriceHtml(v, g.qty))}"${isSel ? ' data-sel="1"' : ''}>${isSel ? '<span class="pk-ok">✓</span> ' : ''}${pkPriceHtml(v, g.qty)}</b><a class="pk-nm" href="${esc(ORIGIN + v.url)}" target="_blank" rel="noopener">${pkName(v.name || sub, pkFoil(v))}</a></span>
     </div>`;
   };
   const slots = (n) => '<span class="pk-slot"><span class="pk-pocket"></span></span>'.repeat(Math.max(0, n));
@@ -785,7 +796,7 @@ function pickHover(idx) {
   for (const c of el.querySelectorAll('.pk-card')) {
     const v = g.sorted[+c.dataset.pk], d = c.querySelector('.pk-price');
     if (!d) continue;
-    if (!okB || !(v.avail > 0 && isFinite(v.price))) { d.innerHTML = (d.dataset.sel ? '<span class="pk-ok">✓</span> ' : '') + esc(d.dataset.p); d.className = 'pk-price'; continue; }
+    if (!okB || !(v.avail > 0 && isFinite(v.price))) { d.innerHTML = (d.dataset.sel ? '<span class="pk-ok">✓</span> ' : '') + d.dataset.p; d.className = 'pk-price'; continue; }
     const diff = Math.round((v.price - base.price) * 100) / 100;
     if (+c.dataset.pk === idx || Math.abs(diff) < 0.005) { d.textContent = euro(0); d.className = 'pk-price zero'; continue; }
     const tot = g.qty > 1 ? ` <small>(×${g.qty} ${diff > 0 ? '+' : '−'}${esc(euro(Math.abs(diff * g.qty)))})</small>` : '';

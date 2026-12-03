@@ -43,7 +43,10 @@
 
   async function addToList(info, qty) {
     const list = await getList();
-    list[info.id] = { ...(list[info.id] || {}), ...info, qty, checked: list[info.id]?.checked ?? true, added: list[info.id]?.added || Date.now() };
+    const { shinyIds, ...keep } = info;
+    if (shinyIds) chrome.storage.local.get('shinyIds').then((o) => { const m = (o && o.shinyIds) || {}; let ch = false; for (const k in shinyIds) { if (shinyIds[k] && !m[k]) { m[k] = 1; ch = true; } else if (!shinyIds[k] && m[k]) { delete m[k]; ch = true; } } if (ch) chrome.storage.local.set({ shinyIds: m }); }).catch(() => {});
+    if (!keep.shiny) delete keep.shiny;
+    list[info.id] = { ...(list[info.id] || {}), ...keep, qty, checked: list[info.id]?.checked ?? true, added: list[info.id]?.added || Date.now() };
     // Magic : filtre foil actif sur la page (isFoil=Y / N) -> repris pour la carte
     const fq = new URLSearchParams(location.search).get('isFoil');
     if (/\/Magic\//.test(location.pathname) && (fq === 'Y' || fq === 'N')) list[info.id].foil = fq;

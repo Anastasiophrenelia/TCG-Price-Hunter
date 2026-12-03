@@ -97,7 +97,15 @@
       doc.querySelector(`img[src*="/${id}/"]`) || doc.querySelector('.card-image img.is-front');
     let src = img ? img.currentSrc || img.getAttribute('src') || img.getAttribute('data-src') || '' : '';
     if (src.startsWith('//')) src = 'https:' + src;
+    // version brillante : Cardmarket met la classe is-foil sur le cadre de l'image (carte affichée + voisines du carrousel)
+    const shinyIds = {};
+    for (const im of doc.querySelectorAll('.card-image img')) {
+      const m = /\/(\d+)\/\1[^/]*\.(?:jpg|png|webp)/i.exec(im.getAttribute('src') || im.getAttribute('data-src') || '');
+      if (m) shinyIds[m[1]] = !!im.closest('.is-foil');
+    }
     return {
+      shiny: shinyIds[String(id)] != null ? shinyIds[String(id)] : !!(img && img.closest('.is-foil')),
+      shinyIds,
       id: String(id),
       name: lines[0],
       sub: (lines[1] || '').replace(/\s*-\s*(Cartes|Singles)\s*$/i, ''),

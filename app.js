@@ -538,6 +538,20 @@ let loginPromise = null;
 // Cardmarket doit avoir tes cookies acceptés ET tu dois être connecté : sinon une partie des pages ne s'affiche pas
 // normalement et le scan donne n'importe quoi. On vérifie sur une vraie page Cardmarket et on bloque avec la marche à suivre.
 // (bannière de cookies présente dans la page = pas encore acceptés ; une page connectée et acceptée n'en a aucune trace)
+// versions brillantes vues sur les pages Cardmarket (classe is-foil sur l'image) : id produit -> 1, pour l'étoile du classeur.
+// (« shiny » et pas « foil » : it.foil sert déjà au filtre foil Y/N de Magic)
+const SHINY = {};
+chrome.storage.local.get('shinyIds').then((o) => Object.assign(SHINY, (o && o.shinyIds) || {})).catch(() => {});
+let shinySaveT = 0;
+function noteShiny(map) {
+  let ch = false;
+  for (const id in map) {
+    if (map[id] && !SHINY[id]) { SHINY[id] = 1; ch = true; } else if (!map[id] && SHINY[id]) { delete SHINY[id]; ch = true; }
+  }
+  if (ch) { clearTimeout(shinySaveT); shinySaveT = setTimeout(() => chrome.storage.local.set({ shinyIds: SHINY }).catch(() => {}), 1500); }
+}
+const isShinyId = (id) => !!(id && (SHINY[id] || Object.values(list || {}).some((x) => x && x.shiny && String(x.idProduct || x.id) === String(id))));
+
 // Pour ne pas bloquer à tort (lien « Paramètres des cookies » du bas de page, bannière cachée…), on ne compte qu'un bloc
 // cookie/consent visible qui contient un bouton « Accepter » (dans les langues du site).
 const COOKIE_ACCEPT = /\b(accept|accepter|j'accepte|tout accepter|akzeptieren|alle akzeptieren|zustimmen|einverstanden|aceptar|acepto|accetta|accetto|aceitar|accepteren|akkoord|akceptuj|zgadzam|agree|allow|ok)\b/i;
@@ -706,6 +720,8 @@ async function scanCard(id) {
   const loggedOut = !!doc.querySelector('input[name="username"]');
   if (loggedOut) { job.loggedOut = true; const e = new Error('déconnecté'); e.logout = true; throw e; } // pas connecté : on arrête tout
   const info = CMParse.productInfo(doc, it.url);
+  if (info && info.shinyIds) noteShiny(info.shinyIds);
+  if (info && !!info.shiny !== !!it.shiny) { if (info.shiny) it.shiny = true; else delete it.shiny; job.listDirty = true; }
   if (!info) {
     const title = (doc.title || '').trim().slice(0, 60) || (res.text || '').replace(/\s+/g, ' ').trim().slice(0, 60);
     throw new Error(`page inattendue — statut ${res.status}, « ${title} »`);
@@ -3376,6 +3392,11 @@ const WN_13 = [
 ];
 // Historique complet : toutes les nouveautés, version par version (la plus récente en haut)
 const CHANGELOG = [
+  ['1.49', [
+    ['★ Versions brillantes', "Dans le classeur « Choisir moi-même », une étoile ★ devant le nom montre les versions brillantes (foil), quand Cardmarket l'indique sur la page de la carte."],
+    ['💶 Prix total', "Quand tu prends plusieurs exemplaires, chaque carte du classeur affiche le prix d'un exemplaire et le total, par exemple « 0,74 € (×7 +5,18 €) »."],
+    ['🎓 Tuto', "Pendant le tuto, l'import de deck reste sur « Deck identique » : les autres modes faisaient bugger le tuto. Ils sont disponibles juste après."],
+  ]],
   ['1.48', [
     ['🏆 Meilleur panier fiable', "Le calcul repart exactement de ton panier précédent et de celui du Shopping Wizard, cartes réparties chez plusieurs vendeurs comprises : avec plus d'offres (Shopping Wizard, vérification des stocks), le total ne peut plus monter, et il n'est jamais plus cher que le panier du Shopping Wizard quand ses vendeurs passent tes filtres."],
     ['🌍 Pays des vendeurs', "Les vendeurs du Shopping Wizard et de la vérification des stocks ne sont plus écartés à tort comme « hors de tes pays » : pays mieux lu (toutes les langues du site), tarifs de port vides ou ratés plus jamais gardés, et tarifs chargés aussi pour leurs pays. Si un vendeur est quand même écarté par erreur, un avertissement « ⚠ Bug » te le dit."],

@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://discord.gg/Vm8vfqznh2"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord"></a>
   <a href="https://ko-fi.com/anastasiophrenelia"><img src="https://img.shields.io/badge/Ko--fi-support%20the%20project-FF5E5B?style=flat-square&logo=kofi&logoColor=white" alt="Ko-fi"></a>
-  <img src="https://img.shields.io/badge/version-1.48-1b63e0?style=flat-square" alt="Version 1.48">
+  <img src="https://img.shields.io/badge/version-1.49-1b63e0?style=flat-square" alt="Version 1.49">
   <img src="https://img.shields.io/badge/license-all%20rights%20reserved-555?style=flat-square" alt="License">
 </p>
 
@@ -42,18 +42,16 @@ Works with every card sold on Cardmarket: Riftbound, Pokémon, Magic, One Piece,
 
 > ⚠️ Only add to your cart what you really plan to buy. Adding and removing cards over and over, or leaving them in the cart to hold them, can get your Cardmarket account banned.
 
-## 🆕 What's new in 1.48
+## 🆕 What's new in 1.49
 
-- **🏆 Reliable best basket**: the calculation now starts exactly from your previous basket and from the Shopping Wizard's, including cards split across several sellers. With more offers (Shopping Wizard, "Check sellers' stock") the total can no longer go up, and it is never more expensive than the Shopping Wizard's basket when its sellers pass your filters.
-- **🌍 Sellers' countries**: sellers from the Shopping Wizard and the stock check are no longer wrongly left out as "outside your countries": the country is read more reliably (every site language), empty or failed shipping rates are never kept, and rates are also loaded for their countries. If a seller is still left out by mistake, a "⚠ Bug" warning tells you (with the details in the activity log).
-- **✂️ Finer splits**: the calculation now tries every way to split a card between the sellers already in your basket (e.g. 1 + 2 instead of 2 + 1) and tests closing small orders. On small lists the result is the best possible, checked against a brute-force calculation of every possibility.
-- **🧮 Self-checked calculation**: after every calculation, each order and the total are recalculated separately. If anything doesn't add up, a "⚠ Bug in the calculation" warning appears, with the details in the activity log.
-- **🍪 Before starting**: before a scan, a deck import, a comparison or a stock check, the extension checks that you accepted Cardmarket's cookies and that you're logged in, and tells you what to do if not.
-- **🎴 Binder names**: in the "Choose myself" binder, the name under each card fits on one line (the name gets shortened, the version stays readable) and no longer overflows onto the neighbouring cards.
+- **★ Shiny versions**: in the "Choose myself" binder, a ★ star in front of the name shows the shiny (foil) versions, when Cardmarket marks them on the card's page.
+- **💶 Total price**: when you take several copies, each card in the binder shows the price of one copy and the total, e.g. "0,74 € (×7 +5,18 €)".
+- **🎓 Tutorial**: during the tutorial, deck import stays on "Exact deck" (the other modes broke the tutorial); they're available right after.
 
 <details>
 <summary>🕘 Previous versions</summary>
 
+- **1.48**: more reliable and cheaper best basket (starts from your previous basket and the Shopping Wizard's, every way to split a card is tried, small orders get closed, every result is recalculated separately); sellers' countries read correctly for the Shopping Wizard and the stock check; Cardmarket cookies and login checked before starting; binder names on one line.
 - **1.47**: new look for the "Choose myself" binder (fabric folds on the spine, real metal binder rings, no more line across the cards).
 - **1.46**: "Choose myself" deck import with a card binder; pause and resume when you're not logged in to Cardmarket; Yu-Gi-Oh! Extra / Side Deck options with every Cardmarket printing checked; exact versions for Pokémon Energy cards from Limitless.
 - **1.45**: Cardmarket Trustee Service fee estimated and counted everywhere (best basket, orders, cart, comparison, Shopping Wizard results page); import from Limitless archetype pages; more reliable "Empty my Cardmarket cart".
@@ -82,7 +80,7 @@ Works with every card sold on Cardmarket: Riftbound, Pokémon, Magic, One Piece,
 
 ## 🔒 Privacy
 
-The extension collects nothing and sends nothing to anyone. Your cards and settings stay in your browser. It only talks to Cardmarket (card pages, cart, wants list, public shipping rates), just like when you browse yourself — and to Piltover Archive or Riftdecks only when you import a deck from them.
+The extension collects nothing and sends nothing to anyone. Your cards and settings stay in your browser. There is no account, no ads, no tracking and no server of ours. It talks to Cardmarket (card pages, cart, wants list, public shipping rates), just like when you browse yourself; to the deck site you import from (Piltover Archive, Riftdecks, Limitless, YGOPRODeck, MTGGoldfish) only when you import a deck; to GitHub to check whether a new version is out; and to ipapi.co to see whether your connection looks like a VPN or mobile data (for the error 1015 warning).
 
 ## ⚖️ License
 

@@ -923,6 +923,11 @@ html.pk-open, html.pk-open body { overflow: hidden; }
 #dkPick .pk-price.down { color: #3ee08a; }
 #dkPick .pk-price.zero { color: #fff; }
 #dkPick .pk-price small { font-size: 11.5px; font-weight: 700; opacity: .9; }
+#dkPick .pk-price { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+#dkPick .pk-foil { font-style: normal; color: #ffd257; margin-right: .25em; text-shadow: 0 0 6px rgba(255,210,87,.55); }
+.dk-opt.locked { opacity: .45; cursor: not-allowed; }
+.dk-opt.locked input { cursor: not-allowed; }
+.dk-lock { color: var(--accent, #ffd257); font-weight: 600; margin: 4px 0; }
 #dkPick a.pk-nm { color: #9fc4ff; text-decoration: none; }
 #dkPick a.pk-nm:hover { color: #cfe1ff; text-decoration: underline; }
 #dkPick .pk-ok { color: #7ff0ae; }
