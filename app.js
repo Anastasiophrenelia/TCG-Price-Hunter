@@ -543,14 +543,14 @@ let loginPromise = null;
 const SHINY = {};
 chrome.storage.local.get('shinyIds').then((o) => Object.assign(SHINY, (o && o.shinyIds) || {})).catch(() => {});
 let shinySaveT = 0;
+// SHINY[id] = 1 brillante, 0 pas brillante (déjà vérifiée), absente = pas encore vue
 function noteShiny(map) {
   let ch = false;
-  for (const id in map) {
-    if (map[id] && !SHINY[id]) { SHINY[id] = 1; ch = true; } else if (!map[id] && SHINY[id]) { delete SHINY[id]; ch = true; }
-  }
+  for (const id in map) { const v = map[id] ? 1 : 0; if (SHINY[id] !== v) { SHINY[id] = v; ch = true; } }
   if (ch) { clearTimeout(shinySaveT); shinySaveT = setTimeout(() => chrome.storage.local.set({ shinyIds: SHINY }).catch(() => {}), 1500); }
 }
-const isShinyId = (id) => !!(id && (SHINY[id] || Object.values(list || {}).some((x) => x && x.shiny && String(x.idProduct || x.id) === String(id))));
+const isShinyId = (id) => !!(id && (SHINY[id] === 1 || Object.values(list || {}).some((x) => x && x.shiny && String(x.idProduct || x.id) === String(id))));
+const shinyKnown = (id) => !!id && Object.prototype.hasOwnProperty.call(SHINY, id);
 
 // Pour ne pas bloquer à tort (lien « Paramètres des cookies » du bas de page, bannière cachée…), on ne compte qu'un bloc
 // cookie/consent visible qui contient un bouton « Accepter » (dans les langues du site).
@@ -3174,6 +3174,7 @@ $('resetIgnored').addEventListener('click', () => { ignored = {}; chrome.storage
 
 // Mise à jour en direct (scan sur Cardmarket, onglets en arrière-plan, ✕ / 🚫 sur les pages)
 chrome.storage.onChanged.addListener((ch) => {
+  if (ch.shinyIds && ch.shinyIds.newValue) Object.assign(SHINY, ch.shinyIds.newValue); // vues sur Cardmarket (pages ouvertes)
   let changed = false;
   if (ch.cmList) { list = ch.cmList.newValue || {}; changed = true; }
   if (ch.cmIgnored) { ignored = ch.cmIgnored.newValue || {}; changed = true; }
@@ -3392,6 +3393,9 @@ const WN_13 = [
 ];
 // Historique complet : toutes les nouveautés, version par version (la plus récente en haut)
 const CHANGELOG = [
+  ['1.50', [
+    ['★ Étoile sur toutes les versions', "Cardmarket ne marque les versions brillantes que sur la page de chaque carte, pas sur la page « toutes versions ». Pendant l'import « Choisir moi-même », l'extension ouvre donc aussi la page de chaque version (une seule fois, c'est mémorisé) : le classeur s'ouvre avec les étoiles ★ déjà en place."],
+  ]],
   ['1.49', [
     ['★ Versions brillantes', "Dans le classeur « Choisir moi-même », une étoile ★ devant le nom montre les versions brillantes (foil), quand Cardmarket l'indique sur la page de la carte."],
     ['💶 Prix total', "Quand tu prends plusieurs exemplaires, chaque carte du classeur affiche le prix d'un exemplaire et le total, par exemple « 0,74 € (×7 +5,18 €) »."],

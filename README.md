@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://discord.gg/Vm8vfqznh2"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord"></a>
   <a href="https://ko-fi.com/anastasiophrenelia"><img src="https://img.shields.io/badge/Ko--fi-support%20the%20project-FF5E5B?style=flat-square&logo=kofi&logoColor=white" alt="Ko-fi"></a>
-  <img src="https://img.shields.io/badge/version-1.49-1b63e0?style=flat-square" alt="Version 1.49">
+  <img src="https://img.shields.io/badge/version-1.50-1b63e0?style=flat-square" alt="Version 1.50">
   <img src="https://img.shields.io/badge/license-all%20rights%20reserved-555?style=flat-square" alt="License">
 </p>
 
@@ -42,15 +42,14 @@ Works with every card sold on Cardmarket: Riftbound, Pokémon, Magic, One Piece,
 
 > ⚠️ Only add to your cart what you really plan to buy. Adding and removing cards over and over, or leaving them in the cart to hold them, can get your Cardmarket account banned.
 
-## 🆕 What's new in 1.49
+## 🆕 What's new in 1.50
 
-- **★ Shiny versions**: in the "Choose myself" binder, a ★ star in front of the name shows the shiny (foil) versions, when Cardmarket marks them on the card's page.
-- **💶 Total price**: when you take several copies, each card in the binder shows the price of one copy and the total, e.g. "0,74 € (×7 +5,18 €)".
-- **🎓 Tutorial**: during the tutorial, deck import stays on "Exact deck" (the other modes broke the tutorial); they're available right after.
+- **★ Star on every version**: Cardmarket only marks shiny (foil) versions on each card's own page, not on the "all versions" page. During a "Choose myself" deck import, the extension now also opens the page of each version (only once, it's remembered), so the binder opens with the ★ stars already in place.
 
 <details>
 <summary>🕘 Previous versions</summary>
 
+- **1.49**: ★ star on shiny (foil) versions and total price per card in the binder ("0,74 € (×7 +5,18 €)"); tutorial deck import locked on "Exact deck".
 - **1.48**: more reliable and cheaper best basket (starts from your previous basket and the Shopping Wizard's, every way to split a card is tried, small orders get closed, every result is recalculated separately); sellers' countries read correctly for the Shopping Wizard and the stock check; Cardmarket cookies and login checked before starting; binder names on one line.
 - **1.47**: new look for the "Choose myself" binder (fabric folds on the spine, real metal binder rings, no more line across the cards).
 - **1.46**: "Choose myself" deck import with a card binder; pause and resume when you're not logged in to Cardmarket; Yu-Gi-Oh! Extra / Side Deck options with every Cardmarket printing checked; exact versions for Pokémon Energy cards from Limitless.

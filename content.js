@@ -41,10 +41,15 @@
   }
   const getList = async () => (await chrome.storage.local.get('cmList')).cmList || {};
 
+  // brillantes (classe is-foil sur l'image) vues sur cette page : carte + voisines du carrousel, pour l'étoile du classeur
+  function noteShinyIds(map) {
+    if (!map || !Object.keys(map).length) return;
+    chrome.storage.local.get('shinyIds').then((o) => { const m = (o && o.shinyIds) || {}; let ch = false; for (const k in map) { const v = map[k] ? 1 : 0; if (m[k] !== v) { m[k] = v; ch = true; } } if (ch) chrome.storage.local.set({ shinyIds: m }); }).catch(() => {});
+  }
   async function addToList(info, qty) {
     const list = await getList();
     const { shinyIds, ...keep } = info;
-    if (shinyIds) chrome.storage.local.get('shinyIds').then((o) => { const m = (o && o.shinyIds) || {}; let ch = false; for (const k in shinyIds) { if (shinyIds[k] && !m[k]) { m[k] = 1; ch = true; } else if (!shinyIds[k] && m[k]) { delete m[k]; ch = true; } } if (ch) chrome.storage.local.set({ shinyIds: m }); }).catch(() => {});
+    noteShinyIds(shinyIds);
     if (!keep.shiny) delete keep.shiny;
     list[info.id] = { ...(list[info.id] || {}), ...keep, qty, checked: list[info.id]?.checked ?? true, added: list[info.id]?.added || Date.now() };
     // Magic : filtre foil actif sur la page (isFoil=Y / N) -> repris pour la carte
@@ -275,6 +280,7 @@
 
   // ---------- Démarrage ----------
   if (!productInfo()) return;
+  noteShinyIds(productInfo().shinyIds);
   chrome.storage.local.get(['cmPlan', 'cmIgnored', 'cmBlocked']).then((d) => {
     plan = d.cmPlan || null; ignored = d.cmIgnored || {}; blocked = d.cmBlocked || {};
     renderBox(); decorate();

@@ -624,6 +624,7 @@ async function dkVersions(ref, lang) {
   const res = await request(ORIGIN + dkLangPath(ref.url, lang));
   if (res.login) throw new Error(T('tu n\'es pas connecté à Cardmarket'));
   const doc = new DOMParser().parseFromString(res.text || '', 'text/html');
+  try { const inf = CMParse.productInfo(doc, ref.url); if (inf && inf.shinyIds && typeof noteShiny === 'function') noteShiny(inf.shinyIds); } catch {}
   const v = [...doc.querySelectorAll('a[href*="/Cards/"]')].map((a) => (a.getAttribute('href') || '').split('?')[0]).find((h) => /\/Versions\/?$/.test(h));
   if (!v) return null;
   const res2 = await request(ORIGIN + v);
@@ -654,7 +655,21 @@ async function dkPrepPick(lang, progress, known) {
     while (q.length && job.active && !err) {
       const g = q.shift();
       progress(TF('Recherche des versions de {c}…', { c: g.name }), job.done, items.length);
-      try { g.versions = await dkVersions(g.ref, lang); } catch (e) { if (/connect/i.test(e.message)) err = e.message; else if (e.message === 'stop') err = job.stopReason || T('import arrêté'); }
+      try {
+        g.versions = await dkVersions(g.ref, lang);
+        // étoile ★ : la page « toutes versions » ne dit pas lesquelles sont brillantes, seule la page de chaque version le dit.
+        // On les ouvre MAINTENANT (avant le classeur), et c'est mémorisé : la fois suivante, plus aucune requête.
+        for (const v of (g.versions || []).filter((x) => x.id && x.url && !x.shiny && !shinyKnown(x.id)).slice(0, 12)) {
+          if (!job.active || err) break;
+          if (shinyKnown(v.id)) continue; // vue entre-temps (carte voisine d'une autre page)
+          progress(TF('Versions brillantes de {c}…', { c: g.name }), job.done, items.length);
+          const r = await request(ORIGIN + v.url);
+          if (r.login) throw new Error(T('tu n\'es pas connecté à Cardmarket'));
+          const inf = CMParse.productInfo(new DOMParser().parseFromString(r.text || '', 'text/html'), v.url);
+          if (inf && inf.shinyIds) noteShiny(inf.shinyIds);
+          if (!shinyKnown(v.id)) noteShiny({ [v.id]: false });
+        }
+      } catch (e) { if (/connect/i.test(e.message)) err = e.message; else if (e.message === 'stop') err = job.stopReason || T('import arrêté'); }
       job.done++;
     }
   };
