@@ -3393,6 +3393,11 @@ const WN_13 = [
 ];
 // Historique complet : toutes les nouveautés, version par version (la plus récente en haut)
 const CHANGELOG = [
+  ['1.51', [
+    ['🎓 Fin du tuto', "Le tuto te fait remettre 🔍 Long à la fin (sinon tes scans restaient en ⚡ Rapide), puis te propose de rejoindre le Discord pour signaler un problème ou proposer une idée. Et des confettis pour fêter ça 🎉"],
+    ['❄ Thème de Noël', "Neige, guirlande et touches de rouge et de vert : il s'allume tout seul le 1er décembre à minuit et s'éteint le 1er janvier à minuit."],
+    ['☕ Bouton café', "Il ne dépasse plus en allemand (et dans les autres langues aux textes longs)."],
+  ]],
   ['1.50', [
     ['★ Étoile sur toutes les versions', "Cardmarket ne marque les versions brillantes que sur la page de chaque carte, pas sur la page « toutes versions ». Pendant l'import « Choisir moi-même », l'extension ouvre donc aussi la page de chaque version (une seule fois, c'est mémorisé) : le classeur s'ouvre avec les étoiles ★ déjà en place."],
   ]],

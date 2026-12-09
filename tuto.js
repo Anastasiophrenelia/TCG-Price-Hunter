@@ -64,15 +64,50 @@ const TUTO_STEPS = [
     text: 'Avant un vrai achat : ce bouton fouille le stock des vendeurs du Shopping Wizard et des meilleurs vendeurs du scan pour trouver des regroupements que le scan ne voit pas. Ça prend quelques minutes, et le total ne peut que baisser ou rester pareil.' },
   { sel: '#best [data-cart="all"]', view: 'best', cart: true, icon: '🛒', title: 'Tout ajouter à mon panier Cardmarket',
     text: 'Ce bouton met d\'un coup toutes les cartes dans ton panier Cardmarket (il retire d\'abord ce qui n\'est pas dans le meilleur panier, tu confirmes). Tu vérifies et tu payes là-bas. « Vider mon panier Cardmarket » retire tout d\'un coup.' },
-  { id: 'restore', sel: null, icon: '↩', title: 'Fini ! On remet ta liste',
+  // on avait mis ⚡ Rapide pour le test : sans ça, tous les scans suivants resteraient en Rapide
+  { id: 'long', sel: '#scanEstimate', plus: ['#scanEstimate .sm-menu'], view: 'scanned', click: true, title: 'Remets 🔍 Long',
+    skip: () => settings.scanMode === 'long',
+    done: () => settings.scanMode === 'long' && !$('scanEstimate')?.classList.contains('open'),
+    text: 'Le test est fini : clique ici puis « 🔍 Long ». C\'est le mode qui voit le plus d\'offres, donc le moins cher pour tes vrais achats.' },
+  { id: 'restore', sel: null, icon: '↩', title: 'On remet ta liste',
     skip: () => !tutoMark.snap || !Object.keys(tutoMark.snap.list).length,
     restore: true, done: () => tutoMark.restored,
-    text: 'Tu avais déjà des cartes avant le tuto : clique ci-dessous pour retrouver ta liste comme avant (les cartes du test partent). Tu peux revoir le tuto dans les Réglages.' },
-  { id: 'clear', sel: '#clearAll', view: 'scanned', click: true, title: 'Fini ! Vide ta liste de test',
+    text: 'Tu avais déjà des cartes avant le tuto : clique ci-dessous pour retrouver ta liste comme avant (les cartes du test partent).' },
+  { id: 'clear', sel: '#clearAll', view: 'scanned', click: true, title: 'Vide ta liste de test',
     skip: () => !!(tutoMark.snap && Object.keys(tutoMark.snap.list).length),
     done: () => !Object.keys(list).length,
-    text: 'Clique sur « Tout effacer » pour repartir avec tes propres cartes. Tu peux revoir le tuto dans les Réglages. Bonne chasse aux prix !' },
+    text: 'Clique sur « Tout effacer » pour repartir avec tes propres cartes.' },
+  { id: 'end', sel: null, icon: '🎉', title: 'C\'est terminé !', enter: () => tutoConfetti(), link: 'https://discord.gg/Vm8vfqznh2', linkTxt: '💬 Rejoindre le Discord',
+    text: 'Tu sais tout ! Rejoins le Discord pour signaler un problème, proposer une idée (un jeu, un autre site…) ou échanger des cartes avec la communauté. Tu peux revoir le tuto quand tu veux dans les Réglages. Bonne chasse aux prix !' },
 ];
+
+// 🎉 confettis de fin (rien si l'ordinateur demande moins d'animations)
+function tutoConfetti() {
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  document.getElementById('ttConfetti')?.remove();
+  const cv = document.createElement('canvas'); cv.id = 'ttConfetti';
+  document.body.appendChild(cv);
+  const ctx = cv.getContext('2d'), dpr = window.devicePixelRatio || 1;
+  const W = cv.width = innerWidth * dpr, H = cv.height = innerHeight * dpr;
+  const cols = ['#ffd257', '#3b82f6', '#e8467c', '#34d399', '#a78bfa', '#ffffff'];
+  const ps = Array.from({ length: 170 }, (_, i) => ({
+    x: W / 2 + (Math.random() - .5) * W * .2, y: H * .55,
+    vx: (Math.random() - .5) * 26 * dpr, vy: -(10 + Math.random() * 16) * dpr,
+    w: (6 + Math.random() * 6) * dpr, h: (3 + Math.random() * 4) * dpr,
+    r: Math.random() * 6, vr: (Math.random() - .5) * .4, c: cols[i % cols.length],
+  }));
+  const t0 = performance.now();
+  (function frame(t) {
+    const k = (t - t0) / 3200;
+    ctx.clearRect(0, 0, W, H);
+    for (const p of ps) {
+      p.vy += .55 * dpr; p.vx *= .985; p.vy *= .985; p.x += p.vx; p.y += p.vy; p.r += p.vr;
+      ctx.save(); ctx.globalAlpha = Math.max(0, 1 - k * k); ctx.translate(p.x, p.y); ctx.rotate(p.r);
+      ctx.fillStyle = p.c; ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h * Math.abs(Math.cos(p.r * 2))); ctx.restore();
+    }
+    if (k < 1) requestAnimationFrame(frame); else cv.remove();
+  })(t0);
+}
 
 let tutoStep = 0, tutoTimer = null;
 const tutoIdx = (id) => Math.max(0, TUTO_STEPS.findIndex((x) => x.id === id));
@@ -131,7 +166,7 @@ function showTuto(step = 0, dir = 1) {
     ${s.cart ? `<div class="tt-warn">⚠️ <b>${esc(T('Attention aux abus : Cardmarket peut bannir ton compte.'))}</b><br>${esc(T('N\'ajoute que ce que tu vas vraiment acheter. Ajouter puis retirer des cartes en boucle, ou les laisser dans le panier pour les garder, c\'est de l\'abus.'))}</div>` : ''}
     <div class="tt-foot">
       <span class="tt-count">${step + 1} / ${TUTO_STEPS.length}</span>
-      ${s.done ? '' : `<button class="btn primary" data-tt="next">${esc(T('Suivant'))} →</button>`}
+      ${s.done ? '' : last ? `<button class="btn primary" data-tt="next">✓ ${esc(T('Terminer'))}</button>` : `<button class="btn primary" data-tt="next">${esc(T('Suivant'))} →</button>`}
     </div>`;
   root.hidden = false;
   if (el) el.scrollIntoView({ block: 'center' });

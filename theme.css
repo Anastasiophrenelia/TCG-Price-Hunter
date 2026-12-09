@@ -249,7 +249,7 @@ html[data-theme=dark] input[type=checkbox]:checked { background: #3b82f6 url("da
 /* pastilles */
 html[data-theme=dark] .chip { background: rgba(255,255,255,.04); border-color: rgba(255,255,255,.07); color: #9aa5ba; border-radius: 8px; font-weight: 600; }
 html[data-theme=dark] .chip:hover { color: #fff; border-color: rgba(255,255,255,.18); }
-html[data-theme=dark] .chip.on { background: rgba(14,165,233,.22); border-color: rgba(56,189,248,.45); color: #bae6fd; }
+html[data-theme=dark] .chip.on { background: rgba(14,165,233,.22); border-color: rgba(56,189,248,.55); color: #bae6fd; }
 html[data-theme=dark] .catbar .chip.on { background: rgba(245,158,11,.2); border-color: rgba(251,191,36,.45); color: #fde68a; }
 html[data-theme=dark] .chip.on i { color: inherit; opacity: .75; }
 html[data-theme=dark] .catname { color: #fcd34d; }
@@ -931,3 +931,35 @@ html.pk-open, html.pk-open body { overflow: hidden; }
 #dkPick a.pk-nm { color: #9fc4ff; text-decoration: none; }
 #dkPick a.pk-nm:hover { color: #cfe1ff; text-decoration: underline; }
 #dkPick .pk-ok { color: #7ff0ae; }
+
+/* 1.51 — confettis de fin du tuto */
+#ttConfetti { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 10000; pointer-events: none; }
+
+/* 1.51 — bouton café : le texte peut passer sur 2 lignes au lieu de déborder (allemand, néerlandais…) */
+.foot .don { white-space: normal; text-align: center; line-height: 1.25; min-width: 0; overflow-wrap: anywhere; }
+
+/* 1.51 — thème de Noël, du 1er décembre 00:00 au 1er janvier 00:00 (heure de l'ordinateur), activé par xmas.js */
+#fxSnow { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; }
+/* aurore boréale douce */
+.xm-aurora { position: absolute; inset: -10% -10% auto -10%; height: 75%; pointer-events: none; filter: blur(42px); opacity: .9; mix-blend-mode: screen; }
+.xm-aurora i { position: absolute; border-radius: 50%; }
+.xm-aurora i:nth-child(1) { left: 5%; top: 8%; width: 55%; height: 38%; background: radial-gradient(closest-side, rgba(52,211,153,.7), transparent); animation: xmAur1 22s ease-in-out infinite alternate; }
+.xm-aurora i:nth-child(2) { left: 38%; top: 0; width: 50%; height: 45%; background: radial-gradient(closest-side, rgba(56,189,248,.55), transparent); animation: xmAur2 27s ease-in-out infinite alternate; }
+.xm-aurora i:nth-child(3) { left: 62%; top: 14%; width: 40%; height: 34%; background: radial-gradient(closest-side, rgba(167,139,250,.5), transparent); animation: xmAur1 31s ease-in-out infinite alternate-reverse; }
+@keyframes xmAur1 { from { transform: translate(0,0) scale(1); opacity: .7; } to { transform: translate(8%,6%) scale(1.15); opacity: 1; } }
+@keyframes xmAur2 { from { transform: translate(0,0) scale(1.1); opacity: 1; } to { transform: translate(-10%,8%) scale(.95); opacity: .6; } }
+/* paysage enneigé en bas (collines + sapins), derrière l'interface */
+.xm-land { position: absolute; left: 0; right: 0; bottom: 0; height: 190px; pointer-events: none; }
+.xm-land svg { width: 100%; height: 100%; display: block; }
+/* guirlande de petites lumières en haut du menu */
+.xm-lights { position: absolute; left: 0; right: 0; top: 0; height: 40px; pointer-events: none; z-index: 5; overflow: visible; }
+.xm-lights svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.xm-lights .bulb { animation: xmTwinkle 2.4s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+@keyframes xmTwinkle { 0%, 100% { opacity: 1; } 45% { opacity: .35; } 55% { opacity: .5; } }
+/* branche de houx sur le logo */
+.xm-holly { position: absolute; right: 0; top: -8px; width: 38px; height: 33px; pointer-events: none; z-index: 4; filter: drop-shadow(0 2px 3px rgba(0,0,0,.4)); }
+html.xmas[data-theme=dark] .side .logo { position: relative; margin-top: 26px; }
+/* reflet glacé discret sur le haut des blocs */
+html.xmas[data-theme=dark] .langbar, html.xmas[data-theme=dark] .catbar, html.xmas[data-theme=dark] .panel, html.xmas[data-theme=dark] .tile { box-shadow: inset 0 1px 0 rgba(219,234,254,.22), 0 0 0 1px rgba(147,197,253,.06); }
+html.xmas[data-theme=dark] .fx-halo.fx-amber { opacity: .45; }
+@media (prefers-reduced-motion: reduce) { .xm-aurora i, .xm-lights .bulb { animation: none; } }
