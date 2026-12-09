@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://discord.gg/Vm8vfqznh2"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord"></a>
   <a href="https://ko-fi.com/anastasiophrenelia"><img src="https://img.shields.io/badge/Ko--fi-support%20the%20project-FF5E5B?style=flat-square&logo=kofi&logoColor=white" alt="Ko-fi"></a>
-  <img src="https://img.shields.io/badge/version-1.52-1b63e0?style=flat-square" alt="Version 1.52">
+  <img src="https://img.shields.io/badge/version-1.53-1b63e0?style=flat-square" alt="Version 1.53">
   <img src="https://img.shields.io/badge/license-all%20rights%20reserved-555?style=flat-square" alt="License">
 </p>
 
@@ -42,14 +42,14 @@ Works with every card sold on Cardmarket: Riftbound, Pokémon, Magic, One Piece,
 
 > ⚠️ Only add to your cart what you really plan to buy. Adding and removing cards over and over, or leaving them in the cart to hold them, can get your Cardmarket account banned.
 
-## 🆕 What's new in 1.52
+## 🆕 What's new in 1.53
 
-- **📦 Real cart shipping**: some sellers only ship by tracked parcel, and it doesn't show on their offers (e.g. €16.04 instead of a €2.60 letter). After adding to cart, the extension reads each seller's shipping in your Cardmarket cart, warns you if it costs more than expected and remembers these sellers, so the next calculation counts them at the right price. The list is in ⚙ Settings; you can forget a seller in one click.
-- **↻ Cart updated automatically**: if "Add all to my Cardmarket cart" finds one of these sellers, the best cart is recalculated right away with the real shipping. If it's cheaper than your current cart, the extension adds the new offers by itself, removes the ones no longer needed and shows you a recap, without asking anything (and starts again if the update finds another such seller). "Total to pay" shows the new total with the old one crossed out.
+- **🧹 Safer cart removals**: a line that didn't go away on the first try (e.g. 3× the same card from one seller) is retried up to 2 times. The Cardmarket cart total shown at the end is read again after the removals, and the old "before replacements" gap no longer sticks around when the whole cart is redone.
 
 <details>
 <summary>🕘 Previous versions</summary>
 
+- **1.52**: real shipping of each seller read in your Cardmarket cart; tracked-only sellers remembered; best cart recalculated and your cart updated automatically when it's cheaper.
 - **1.51**: tutorial ending (back to 🔍 Long, Discord invite, confetti); automatic ❄ Christmas theme from 1 December to 1 January; coffee button no longer overflows in German.
 - **1.50**: ★ star on shiny (foil) versions, checked during the "Choose myself" deck import so the binder opens with the stars in place.
 - **1.49**: ★ star on shiny (foil) versions and total price per card in the binder ("0,74 € (×7 +5,18 €)"); tutorial deck import locked on "Exact deck".

@@ -1312,28 +1312,45 @@ async function cleanCart(pre = false, auto = false) { // auto : déjà confirmé
       }
       await workerGo(cartUrl); // bouton introuvable : ligne par ligne
     }
-    for (const [i, r] of del.entries()) {
+    const clickDel = (id) => { // le vrai bouton 🗑 de la ligne (celle qui est visible si elle est en double), quantité entière
+      window.confirm = () => true;
+      const trs = [...document.querySelectorAll(`tr[data-article-id="${id}"]`)];
+      const tr = trs.find((t) => t.offsetParent !== null) || trs[0];
+      const sel = tr && tr.querySelector('select[name^="amount-"]');
+      if (sel && sel.options.length) sel.value = sel.options[sel.options.length - 1].value; // toute la quantité de la ligne
+      const btn = tr && tr.querySelector('form button[type="submit"], .fonticon-delete');
+      if (!btn) return false;
+      (btn.closest('button') || btn).click();
+      return true;
+    };
+    const removeRows = async (list) => { for (const [i, r] of list.entries()) {
       if (!job.active) break;
-      busy(true, TF('Retrait {a} / {b} : {c}', { a: i + 1, b: del.length, c: `${r.name} ×${r.qty} — ${r.seller}` }));
-      let clicked = await inWorker((id) => { // le vrai bouton 🗑 de la ligne (celle qui est visible si elle est en double)
-        window.confirm = () => true;
-        const trs = [...document.querySelectorAll(`tr[data-article-id="${id}"]`)];
-        const btn = (trs.find((t) => t.offsetParent !== null) || trs[0])?.querySelector('form button[type="submit"], .fonticon-delete');
-        if (!btn) return false;
-        (btn.closest('button') || btn).click();
-        return true;
-      }, [r.id]).catch(() => false);
-      if (!clicked) { await workerGo(cartUrl); continue; } // page changée : on la recharge et on passe à la suite
+      busy(true, TF('Retrait {a} / {b} : {c}', { a: i + 1, b: list.length, c: `${r.name} ×${r.qty} — ${r.seller}` }));
+      let clicked = await inWorker(clickDel, [r.id]).catch(() => false);
+      if (!clicked) { await workerGo(cartUrl); await sleep(800); clicked = await inWorker(clickDel, [r.id]).catch(() => false); } // page en train de changer : rechargée, 2e essai
+      if (!clicked) continue;
       // retrait en direct (sans rechargement) : on attend que la ligne disparaisse de la page, sinon on la recharge
       let gone = false;
       for (let w = 0; w < 15 && !gone; w++) { await sleep(400); gone = await inWorker((id) => !document.querySelector(`tr[data-article-id="${id}"]`), [r.id]).catch(() => false); }
       if (!gone) await workerGo(cartUrl);
       await sleep(600);
-    }
-    // vérification
+    } };
+    await removeRows(del);
+    // vérification (et jusqu'à 2 nouveaux essais pour les lignes encore là)
     busy(true, T('Vérification de ton panier…'));
     await workerGo(cartUrl);
-    const left = toRemove(await readRows() || []);
+    let left = toRemove(await readRows() || []);
+    for (let pass = 0; pass < 2 && left.length && job.active; pass++) {
+      await sleep(1500);
+      await removeRows(left);
+      await workerGo(cartUrl);
+      left = toRemove(await readRows() || []);
+    }
+    try { // total et port réels du panier après les retraits (même page, pas de requête en plus)
+      const d = new DOMParser().parseFromString(await inWorker(() => document.documentElement.outerHTML), 'text/html');
+      const sum = cartSummaryOf(d); if (sum) cartSummaryLast = sum;
+      cartShipLast = cartShipOf(d);
+    } catch { /* on garde la lecture d'avant */ }
     removed = del.length - left.length;
     logAction(`Panier nettoyé : ${removed}/${del.length} ligne(s) retirée(s)` + (left.length ? ` · restent : ${left.map((r) => r.seller + ' ' + r.name).join(', ')}` : ''), left.length ? 'erreur' : 'info');
     end(`🧹 <b>${esc(TF('{n} ligne(s) retirée(s) de ton panier Cardmarket.', { n: removed }))}</b>` +
@@ -1405,6 +1422,7 @@ async function addToCart(orders, preset, mode) {
   const baseTotal = lastResult ? lastResult.r.total : 0; // total du meilleur panier au moment de l'ajout
   const full = !preset && !mode && !!lastResult && !!orders && orders.length === lastResult.r.orders.length; // « Tout ajouter »
   if (full) resyncDepth = 0;
+  if (full || mode === 'resync') { cartAdj = null; chrome.storage.local.remove('cmCartAdj'); } // panier refait en entier : les écarts de remplacements d'avant ne comptent plus
   logAction(`Ajout au panier lancé : ${items.length} article(s)`);
   const noAid = items.filter((i) => !i.aid);
   if (noAid.length) return banner(`Re-scanne d'abord ces cartes (scannées avec une ancienne version, il manque le n° d'article) : ${[...new Set(noAid.map((i) => i.name))].join(', ')}`);
@@ -1600,15 +1618,14 @@ async function addToCart(orders, preset, mode) {
   job.active = false; job.kind = '';
   if (job.workerTab != null) { chrome.tabs.remove(job.workerTab).catch(() => {}); job.workerTab = null; }
   const ok = job.done - job.failed.length;
-  const jobFailed = job.failed.slice(), jobStop = job.stopReason;
+  const jobFailed = job.failed.slice(), jobStop = job.stopReason, jobDone = job.done, jobTotal = job.total; // (le nettoyage ci-dessous réutilise job)
   const willResync = (full || (mode === 'resync' && resyncDepth < RESYNC_MAX)) && !stopped && shipGaps.some((g) => g.learned);
   if (mode === 'resync' && !stopped && lastResult) { // les nouvelles offres sont dans le panier : on retire celles qui ne servent plus
-    cartPreNote = ''; await cleanCart(false, true).catch(() => {});
-    try { await cartIndex(cartLang, game); } catch { /* total du panier : on garde la lecture d'avant */ }
+    cartPreNote = ''; await cleanCart(false, true).catch(() => {}); // (il relit aussi le total du panier après les retraits)
   }
-  logAction(`Ajout au panier ${stopped ? 'arrêté' : 'terminé'} : ${ok}/${job.total} article(s)` + (jobFailed.length ? ` · pas ajoutés : ${jobFailed.slice(0, 10).join(', ')}` : '') + (jobStop ? ` · ${jobStop}` : ''), jobFailed.length || jobStop ? 'erreur' : 'info');
+  logAction(`Ajout au panier ${stopped ? 'arrêté' : 'terminé'} : ${ok}/${jobTotal} article(s)` + (jobFailed.length ? ` · pas ajoutés : ${jobFailed.slice(0, 10).join(', ')}` : '') + (jobStop ? ` · ${jobStop}` : ''), jobFailed.length || jobStop ? 'erreur' : 'info');
   $('progTitle').textContent = stopped ? 'Ajout arrêté' : 'Ajout au panier terminé';
-  $('progCount').textContent = `${job.done}/${job.total}`;
+  $('progCount').textContent = `${jobDone}/${jobTotal}`;
   $('progText').textContent = `✔ ${ok} article${ok > 1 ? 's' : ''} ajouté${ok > 1 ? 's' : ''}` + (jobFailed.length ? ` · ${jobFailed.length} échec(s)` : '');
   $('progEta').textContent = ''; $('progList').innerHTML = ''; $('stopBtn').hidden = true; $('barFill').style.width = '100%';
   bannerHtml(lastAddBanner = (mode === 'resync' && resyncInfo ? `<b>↻ ${esc(TF('Panier mis à jour avec le vrai port : {n} au lieu de {o} (−{d}).', { n: euro(resyncInfo.to), o: euro(resyncInfo.from), d: euro(resyncInfo.from - resyncInfo.to) }))}</b><br>` : '') + `<b>🛒 ${ok} article${ok > 1 ? 's' : ''} ajouté${ok > 1 ? 's' : ''} à ton panier ${CM_LINK}.</b> ` +
@@ -3502,6 +3519,9 @@ const WN_13 = [
 ];
 // Historique complet : toutes les nouveautés, version par version (la plus récente en haut)
 const CHANGELOG = [
+  ['1.53', [
+    ['🧹 Retraits du panier plus sûrs', "Une ligne qui ne partait pas du premier coup (ex. 3× la même carte chez un vendeur) est réessayée jusqu'à 2 fois. Le total du panier Cardmarket affiché à la fin est relu après les retraits, et l'ancien écart « avant les remplacements » ne reste plus quand le panier est refait en entier."],
+  ]],
   ['1.52', [
     ['📦 Port réel du panier', "Certains vendeurs n'envoient qu'en colis suivi, et ça ne se voit pas sur leurs offres (ex. 16,04 € au lieu d'une lettre à 2,60 €). Après l'ajout au panier, l'extension lit le port de chaque vendeur dans ton panier Cardmarket, te prévient si c'est plus cher que prévu et retient ces vendeurs : le prochain calcul les compte au bon prix. La liste est dans ⚙ Réglages, tu peux en oublier un d'un clic."],
     ['↻ Panier mis à jour tout seul', "Si « Tout ajouter » découvre un de ces vendeurs, le meilleur panier est recalculé tout de suite avec le vrai port. S'il est moins cher que ton panier actuel, l'extension ajoute toute seule les nouvelles offres, retire celles qui ne servent plus et te fait le récap, sans rien te demander (et recommence si la mise à jour découvre encore un vendeur). « Total à payer » montre le nouveau total, l'ancien barré."],
