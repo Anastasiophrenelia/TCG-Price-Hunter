@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://discord.gg/Vm8vfqznh2"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord"></a>
   <a href="https://ko-fi.com/anastasiophrenelia"><img src="https://img.shields.io/badge/Ko--fi-support%20the%20project-FF5E5B?style=flat-square&logo=kofi&logoColor=white" alt="Ko-fi"></a>
-  <img src="https://img.shields.io/badge/version-1.51-1b63e0?style=flat-square" alt="Version 1.51">
+  <img src="https://img.shields.io/badge/version-1.52-1b63e0?style=flat-square" alt="Version 1.52">
   <img src="https://img.shields.io/badge/license-all%20rights%20reserved-555?style=flat-square" alt="License">
 </p>
 
@@ -42,15 +42,15 @@ Works with every card sold on Cardmarket: Riftbound, Pokémon, Magic, One Piece,
 
 > ⚠️ Only add to your cart what you really plan to buy. Adding and removing cards over and over, or leaving them in the cart to hold them, can get your Cardmarket account banned.
 
-## 🆕 What's new in 1.51
+## 🆕 What's new in 1.52
 
-- **🎓 End of the tutorial**: it has you switch back to 🔍 Long (otherwise your scans stayed in ⚡ Fast), then invites you to join the Discord to report a problem or suggest an idea, with confetti to celebrate 🎉
-- **❄ Christmas theme**: snow, lights and touches of red and green, turned on automatically from 1 December 00:00 to 1 January 00:00.
-- **☕ Coffee button**: no longer overflows in German or other languages with long texts.
+- **📦 Real cart shipping**: some sellers only ship by tracked parcel, and it doesn't show on their offers (e.g. €16.04 instead of a €2.60 letter). After adding to cart, the extension reads each seller's shipping in your Cardmarket cart, warns you if it costs more than expected and remembers these sellers, so the next calculation counts them at the right price. The list is in ⚙ Settings; you can forget a seller in one click.
+- **↻ Cart updated automatically**: if "Add all to my Cardmarket cart" finds one of these sellers, the best cart is recalculated right away with the real shipping. If it's cheaper than your current cart, the extension adds the new offers by itself, removes the ones no longer needed and shows you a recap, without asking anything (and starts again if the update finds another such seller). "Total to pay" shows the new total with the old one crossed out.
 
 <details>
 <summary>🕘 Previous versions</summary>
 
+- **1.51**: tutorial ending (back to 🔍 Long, Discord invite, confetti); automatic ❄ Christmas theme from 1 December to 1 January; coffee button no longer overflows in German.
 - **1.50**: ★ star on shiny (foil) versions, checked during the "Choose myself" deck import so the binder opens with the stars in place.
 - **1.49**: ★ star on shiny (foil) versions and total price per card in the binder ("0,74 € (×7 +5,18 €)"); tutorial deck import locked on "Exact deck".
 - **1.48**: more reliable and cheaper best basket (starts from your previous basket and the Shopping Wizard's, every way to split a card is tried, small orders get closed, every result is recalculated separately); sellers' countries read correctly for the Shopping Wizard and the stock check; Cardmarket cookies and login checked before starting; binder names on one line.

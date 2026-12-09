@@ -224,7 +224,7 @@ function filteredOffers(it, langs = cardLangs(it)) {
   const ex = s.extra && langs.length && s.extra[langKey(langs)];
   if (ex) { const seen = new Set(all.map(artKey)); all = all.concat(ex.offers.filter((o) => !seen.has(artKey(o)))); }
   for (const extra of [s.wiz, s.stock]) if (extra && Date.now() - extra.date < 24 * 3600e3) { const seen = new Set(all.map(artKey)); all = all.concat(extra.offers.filter((o) => !seen.has(artKey(o)))); }
-  return all.map(fixCountry).filter((o) =>
+  return all.map(fixCountry).map((o) => (!o.tracked && shipSeenOf(o.seller) ? { ...o, tracked: 1, shipSeen: 1 } : o)).filter((o) =>
     inFrance(o) &&
     (!langs.length || langs.includes(langOf(o))) &&
     (!minC || !o.cond || (COND_RANK[o.cond] || 9) <= COND_RANK[minC]) && // produits scellés : pas d'état
@@ -549,6 +549,17 @@ function noteShiny(map) {
   for (const id in map) { const v = map[id] ? 1 : 0; if (SHINY[id] !== v) { SHINY[id] = v; ch = true; } }
   if (ch) { clearTimeout(shinySaveT); shinySaveT = setTimeout(() => chrome.storage.local.set({ shinyIds: SHINY }).catch(() => {}), 1500); }
 }
+// 📦 vendeurs vus « envoi suivi seulement » dans ton panier Cardmarket : aucun envoi non suivi proposé alors que le barème
+// officiel de Cardmarket en permettait un (réglage du vendeur, invisible sur ses offres). Leurs offres comptent ensuite avec
+// l'envoi suivi (même chemin que « suivi obligatoire » lu sur les offres). Par pays de destination, gardé 60 jours.
+const SHIP_SEEN_DAYS = 60;
+let shipSeen = {}; // vendeur (minuscules) -> { seller, to, at, cost, method }
+chrome.storage.local.get('sellerShipSeen').then((o) => {
+  const now = Date.now(), v = (o && o.sellerShipSeen) || {};
+  for (const k in v) if (v[k] && now - (+v[k].at || 0) < SHIP_SEEN_DAYS * 864e5) shipSeen[k] = v[k];
+}).catch(() => {});
+const shipSeenOf = (seller) => { const e = shipSeen[String(seller || '').toLowerCase()]; return e && e.to === settings.myCountry && Date.now() - (+e.at || 0) < SHIP_SEEN_DAYS * 864e5 ? e : null; };
+const saveShipSeen = () => chrome.storage.local.set({ sellerShipSeen: shipSeen }).catch(() => {});
 const isShinyId = (id) => !!(id && (SHINY[id] === 1 || Object.values(list || {}).some((x) => x && x.shiny && String(x.idProduct || x.id) === String(id))));
 const shinyKnown = (id) => !!id && Object.prototype.hasOwnProperty.call(SHINY, id);
 
@@ -1060,9 +1071,67 @@ function cartSummaryOf(doc) {
   const total = last(/(?:Total|Totaal|Gesamt\w*|Summe|Razem|Suma)\s*([\d.,]+)\s*€/g);
   return isFinite(total) && total > 0 ? { total, trust: isFinite(trust) ? trust : 0, date: Date.now() } : null;
 }
+// port réel de chaque vendeur dans ton panier : <section class="shipment-block" data-ship-cost data-article-count data-item-value>,
+// envoi choisi (.shipmentDisplay) et envois proposés (select idShippingMethod, « Tracked Parcel (16,04 €) »)
+let cartShipLast = null;
+function cartShipOf(doc) {
+  const out = new Map();
+  const priceIn = (t) => { const m = String(t || '').match(/\(([\d.,\s]+)€\)\s*$/); return m ? parseEuro(m[1]) : NaN; };
+  const nameIn = (t) => String(t || '').replace(/\s+/g, ' ').replace(/\s*\([\d.,\s]+€\)\s*$/, '').trim();
+  for (const sec of doc.querySelectorAll('section.shipment-block, section[id^="seller"][data-ship-cost]')) {
+    const a = sec.querySelector('a[href*="/Users/"]');
+    const seller = a ? decodeURIComponent(((a.getAttribute('href') || '').split('/Users/')[1] || '').split(/[/?#]/)[0]) : '';
+    if (!seller || out.has(seller.toLowerCase())) continue;
+    const ship = parseFloat(sec.getAttribute('data-ship-cost') || sec.querySelector('[data-shipping-price]')?.getAttribute('data-shipping-price'));
+    if (!isFinite(ship)) continue;
+    const seen = new Set(), opts = [];
+    for (const o of sec.querySelectorAll('select[name="idShippingMethod"] option')) {
+      const t = o.textContent, price = priceIn(t), name = nameIn(t);
+      if (isFinite(price) && !seen.has(name + '|' + price)) { seen.add(name + '|' + price); opts.push({ name, price }); }
+    }
+    const disp = sec.querySelector('.shipmentDisplay');
+    const method = disp ? nameIn([...disp.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' ')) : '';
+    out.set(seller.toLowerCase(), { seller, ship, n: +sec.getAttribute('data-article-count') || 0, value: parseFloat(sec.getAttribute('data-item-value')) || 0,
+      opts, method, trackedSel: !!sec.querySelector('.shipping-method .text-success .fonticon-check-circle') });
+  }
+  return out;
+}
+// Apprend du panier : vendeur qui ne propose QUE des envois suivis alors que le barème officiel (même nombre d'articles,
+// même valeur) donnait un envoi non suivi moins cher -> « suivi seulement ». Un envoi non suivi proposé -> on oublie.
+// Renvoie les vendeurs du meilleur panier dont le port du panier dépasse le port prévu (pour te prévenir).
+function learnCartShip(cs, orders) {
+  if (!cs || !cs.size) return [];
+  const S = { ...Optimizer.DEFAULTS, ...settings, alwaysTracked: false };
+  const pred = new Map((orders || []).map((o) => [String(o.seller).toLowerCase(), o]));
+  let ch = false;
+  for (const [k, c] of cs) {
+    const table = shipTableFor(sellerCountryOf(c.seller));
+    const opts = c.opts.length ? c.opts : [{ name: c.method, price: c.ship }];
+    const min = Math.min(...opts.map((o) => o.price));
+    const isTr = (p) => { const m = table ? table.filter((x) => !x.virtual && Math.abs(x.price - p) < 0.006) : []; return m.length ? m.every((x) => x.tracked) : null; };
+    if (opts.some((o) => isTr(o.price) === false)) { if (shipSeen[k]) { delete shipSeen[k]; ch = true; } continue; }
+    let only = false;
+    if (table && c.n > 0) {
+      const free = Optimizer.shipping(c.n, c.value, false, S, table);
+      only = !free.tracked && free.cost < min - 0.005 && (opts.some((o) => isTr(o.price) === true) || (c.trackedSel && opts.length === 1));
+    } else if (!table) {
+      const p = pred.get(k);
+      only = !!p && c.trackedSel && opts.length === 1 && min > (+p.ship || 0) + 0.1;
+    }
+    if (only) {
+      if (!shipSeen[k] || shipSeen[k].to !== settings.myCountry) ch = true;
+      shipSeen[k] = { seller: c.seller, to: settings.myCountry, at: Date.now(), cost: min, method: (opts.find((o) => o.price === min) || {}).name || c.method };
+    }
+  }
+  if (ch) saveShipSeen();
+  const gaps = [];
+  for (const [k, p] of pred) { const c = cs.get(k); if (c && c.ship > (+p.ship || 0) + 0.1) gaps.push({ seller: p.seller, was: +p.ship || 0, now: c.ship, learned: !!shipSeenOf(p.seller) && !p.tracked }); }
+  return gaps;
+}
 async function cartIndex(lang, game) {
   const doc = docOf(await request(`${ORIGIN}/${lang}/${game}/ShoppingCart`));
   try { cartSummaryLast = cartSummaryOf(doc); } catch { cartSummaryLast = null; }
+  try { cartShipLast = cartShipOf(doc); } catch { cartShipLast = null; }
   const sellerOf = (el) => { // le bloc d'envoi autour de la ligne : le seul lien vers un vendeur qu'il contient
     for (; el && el !== doc.body; el = el.parentElement) {
       const us = [...new Set([...el.querySelectorAll('a[href*="/Users/"]')].map((a) => decodeURIComponent(((a.getAttribute('href') || '').split('/Users/')[1] || '').split(/[/?#]/)[0])).filter(Boolean))];
@@ -1159,7 +1228,7 @@ async function emptyCartButton() {
 // pre = true : avant « Tout ajouter » -> le panier doit devenir exactement le meilleur panier : on ne garde que les offres
 // prévues (vendeur + carte), tout le reste de ce jeu est retiré (les offres prévues manquantes sont ajoutées juste après)
 let cartPreNote = '';
-async function cleanCart(pre = false) {
+async function cleanCart(pre = false, auto = false) { // auto : déjà confirmé (mise à jour du panier après le port réel)
   if (job.active) return banner(T('Un scan ou un ajout est déjà en cours, attends la fin.'));
   if (!lastResult || !lastResult.r.orders.length) return;
   const plan = new Map(), paths = new Set();
@@ -1175,7 +1244,7 @@ async function cleanCart(pre = false) {
     challenge: null, loggedOut: false, t0: Date.now(), durations: [], nextReq: 0, gap: CART_GAP, workerTab: null, workerOpened: 0,
     lastErr: '', challenges: 0, probe: false, probeBusy: false, stopReason: '', pauseReason: '', kind: 'clean', cont: [], hit1015: false });
   job.appTab = await chrome.tabs.getCurrent().catch(() => null);
-  const end = (html) => { job.active = false; job.kind = ''; busy(false); if (job.workerTab != null) { chrome.tabs.remove(job.workerTab).catch(() => {}); job.workerTab = null; } if (pre) { cartPreNote = html || ''; return; } backToApp(); if (html) bannerHtml(html); };
+  const end = (html) => { job.active = false; job.kind = ''; busy(false); if (job.workerTab != null) { chrome.tabs.remove(job.workerTab).catch(() => {}); job.workerTab = null; } if (pre || auto) { cartPreNote = html || ''; return; } backToApp(); if (html) bannerHtml(html); };
   // lignes du panier, lues dans la vraie page : <tr data-article-id data-amount data-name>, vendeur = bloc d'envoi autour
   // (la page contient chaque ligne en double — vue ordinateur / mobile — : on dédoublonne par n° d'article)
   const readRows = () => inWorker(() => {
@@ -1231,7 +1300,7 @@ async function cleanCart(pre = false) {
     if (!del.length) return end(pre ? '' : '✔ ' + esc(T('Ton panier ne contient pas de doublon de tes cartes : rien à retirer.')));
     busy(false);
     const lines = del.slice(0, 25).map((r) => `• ${r.seller} : ${r.name} ×${r.qty}${r.price ? ` (${euro(r.price)})` : ''}${r.other ? ' — ' + T('pas dans ta liste') : ''}`).join('\n') + (del.length > 25 ? `\n… +${del.length - 25}` : '');
-    if (!confirm((pre
+    if (!auto && !confirm((pre
       ? TF('Avant d\'ajouter : retirer {n} ligne(s) de ton panier Cardmarket qui ne sont pas dans ce meilleur panier ?\n(OK = retirer puis ajouter · Annuler = ajouter sans rien retirer)', { n: del.length })
       : TF('Retirer {n} ligne(s) de ton panier Cardmarket ? (doublons et cartes qui ne sont plus dans ce meilleur panier ; la bonne offre de chaque carte reste)', { n: del.length })) + '\n\n' + lines)) return end('');
     let removed = 0;
@@ -1334,12 +1403,14 @@ async function addToCart(orders, preset, mode) {
   if (!items.length) return;
   allItems.splice(0, allItems.length, ...items);
   const baseTotal = lastResult ? lastResult.r.total : 0; // total du meilleur panier au moment de l'ajout
+  const full = !preset && !mode && !!lastResult && !!orders && orders.length === lastResult.r.orders.length; // « Tout ajouter »
+  if (full) resyncDepth = 0;
   logAction(`Ajout au panier lancé : ${items.length} article(s)`);
   const noAid = items.filter((i) => !i.aid);
   if (noAid.length) return banner(`Re-scanne d'abord ces cartes (scannées avec une ancienne version, il manque le n° d'article) : ${[...new Set(noAid.map((i) => i.name))].join(', ')}`);
   const nCards = items.reduce((a, i) => a + i.take, 0);
   const total = items.reduce((a, i) => a + i.take * i.price, 0);
-  if (!confirm(`Ajouter ${nCards} carte${nCards > 1 ? 's' : ''} (${euro(total)} hors port, ${new Set(items.map((i) => i.seller)).size} vendeur(s)) au panier de ton compte Cardmarket ?` +
+  if (mode !== 'resync' && !confirm(`Ajouter ${nCards} carte${nCards > 1 ? 's' : ''} (${euro(total)} hors port, ${new Set(items.map((i) => i.seller)).size} vendeur(s)) au panier de ton compte Cardmarket ?` +
     `\n\nRien n'est acheté : tu vérifies et tu payes toi-même sur Cardmarket.`)) return;
   try { chrome.permissions.request({ origins: [ORIGIN + '/*'] }).catch(() => {}); } catch {}
 
@@ -1498,8 +1569,10 @@ async function addToCart(orders, preset, mode) {
   job.running.clear();
   // ajout « re-scannées » ou « reprise » : on garde les refus précédents des autres cartes
   let failNext = mode ? [...lastCartFailed.filter((f) => !allItems.some((it) => it.aid === f.aid || (f.id && it.id === f.id))), ...failedItems] : failedItems;
+  let shipGaps = [];
   try { // vérité = ton panier : une carte qui y est en quantité suffisante (chez n'importe quel vendeur) n'est plus « pas ajoutée »
     const idxEnd = await cartIndex(cartLang, game);
+    try { shipGaps = learnCartShip(cartShipLast, lastResult && lastResult.r.orders); } catch { shipGaps = []; }
     if (idxEnd) {
       const byPath = new Map();
       for (const [k, n] of idxEnd) { const pth = k.split('|')[1]; byPath.set(pth, (byPath.get(pth) || 0) + n); }
@@ -1527,21 +1600,51 @@ async function addToCart(orders, preset, mode) {
   job.active = false; job.kind = '';
   if (job.workerTab != null) { chrome.tabs.remove(job.workerTab).catch(() => {}); job.workerTab = null; }
   const ok = job.done - job.failed.length;
-  logAction(`Ajout au panier ${stopped ? 'arrêté' : 'terminé'} : ${ok}/${job.total} article(s)` + (job.failed.length ? ` · pas ajoutés : ${job.failed.slice(0, 10).join(', ')}` : '') + (job.stopReason ? ` · ${job.stopReason}` : ''), job.failed.length || job.stopReason ? 'erreur' : 'info');
+  const jobFailed = job.failed.slice(), jobStop = job.stopReason;
+  const willResync = (full || (mode === 'resync' && resyncDepth < RESYNC_MAX)) && !stopped && shipGaps.some((g) => g.learned);
+  if (mode === 'resync' && !stopped && lastResult) { // les nouvelles offres sont dans le panier : on retire celles qui ne servent plus
+    cartPreNote = ''; await cleanCart(false, true).catch(() => {});
+    try { await cartIndex(cartLang, game); } catch { /* total du panier : on garde la lecture d'avant */ }
+  }
+  logAction(`Ajout au panier ${stopped ? 'arrêté' : 'terminé'} : ${ok}/${job.total} article(s)` + (jobFailed.length ? ` · pas ajoutés : ${jobFailed.slice(0, 10).join(', ')}` : '') + (jobStop ? ` · ${jobStop}` : ''), jobFailed.length || jobStop ? 'erreur' : 'info');
   $('progTitle').textContent = stopped ? 'Ajout arrêté' : 'Ajout au panier terminé';
   $('progCount').textContent = `${job.done}/${job.total}`;
-  $('progText').textContent = `✔ ${ok} article${ok > 1 ? 's' : ''} ajouté${ok > 1 ? 's' : ''}` + (job.failed.length ? ` · ${job.failed.length} échec(s)` : '');
+  $('progText').textContent = `✔ ${ok} article${ok > 1 ? 's' : ''} ajouté${ok > 1 ? 's' : ''}` + (jobFailed.length ? ` · ${jobFailed.length} échec(s)` : '');
   $('progEta').textContent = ''; $('progList').innerHTML = ''; $('stopBtn').hidden = true; $('barFill').style.width = '100%';
-  bannerHtml(`<b>🛒 ${ok} article${ok > 1 ? 's' : ''} ajouté${ok > 1 ? 's' : ''} à ton panier ${CM_LINK}.</b> ` +
+  bannerHtml(lastAddBanner = (mode === 'resync' && resyncInfo ? `<b>↻ ${esc(TF('Panier mis à jour avec le vrai port : {n} au lieu de {o} (−{d}).', { n: euro(resyncInfo.to), o: euro(resyncInfo.from), d: euro(resyncInfo.from - resyncInfo.to) }))}</b><br>` : '') + `<b>🛒 ${ok} article${ok > 1 ? 's' : ''} ajouté${ok > 1 ? 's' : ''} à ton panier ${CM_LINK}.</b> ` +
     (cartPreNote ? `<br>${cartPreNote.replace(/ <a href=[\s\S]*$/, '')} ` : '') +
     (already.length ? `<br>✔ ${esc(TF('{n} article(s) déjà dans ton panier : pas ajoutés une 2e fois.', { n: already.length }))} ` : '') +
     (replaced.length ? `<br>🔁 ${esc(TF('{n} offre(s) partie(s) remplacée(s) tout de suite (écart {d}) :', { n: replaced.length, d: (replaced.reduce((t, x) => t + x.extra, 0) >= 0 ? '+' : '−') + euro(Math.abs(replaced.reduce((t, x) => t + x.extra, 0))) }))} ${esc(replaced.slice(0, 6).map((x) => `${x.name} (${x.from} → ${x.to})`).join(', ') + (replaced.length > 6 ? ` +${replaced.length - 6}` : ''))} ` : '') +
     (cartSummaryLast ? `<br>💶 ${esc(TF('Total de ton panier Cardmarket : {a} (dont Trustee Service {t}).', { a: euro(cartSummaryLast.total), t: euro(cartSummaryLast.trust) }))} ` : '') +
+    (shipGaps.length ? `<br>⚠ ${esc(TF('Port plus cher que prévu dans ton panier Cardmarket (+{d}) :', { d: euro(shipGaps.reduce((t, g) => t + g.now - g.was, 0)) }))} ${esc(shipGaps.slice(0, 6).map((g) => `${g.seller} (${euro(g.was)} → ${euro(g.now)})`).join(', ') + (shipGaps.length > 6 ? ` +${shipGaps.length - 6}` : ''))}.` +
+      (shipGaps.some((g) => g.learned) ? ` ${esc(T(willResync ? 'Ces vendeurs n\'envoient qu\'en suivi : c\'est retenu, nouveau calcul en cours…' : 'Ces vendeurs n\'envoient qu\'en suivi : c\'est retenu, clique sur « ↻ Recalculer » pour un meilleur panier à jour.'))}` : '') + ' ' : '') +
     `<a href="${ORIGIN}/fr/${encodeURIComponent(game)}/ShoppingCart" target="_blank">Ouvrir mon panier Cardmarket</a> pour vérifier et payer.` +
-    (job.failed.length ? `<br>❌ ${job.failed.length} pas ajouté(s) au panier : la liste est à droite, dans « Pas ajoutés au panier ».` : '') +
-    (job.stopReason ? `<br>⏹ ${esc(job.stopReason)}` : ''));
+    (jobFailed.length ? `<br>❌ ${jobFailed.length} pas ajouté(s) au panier : la liste est à droite, dans « Pas ajoutés au panier ».` : '') +
+    (jobStop ? `<br>⏹ ${esc(jobStop)}` : ''));
   cartPreNote = '';
   if (lastResult) renderBest(); // affiche la liste « Pas ajoutés au panier » à droite
+  // vendeurs « suivi seulement » découverts pendant « Tout ajouter » (ou pendant une mise à jour) : recalcul tout de suite,
+  // puis mise à jour du panier dès qu'il y a moins cher (autant de fois que nécessaire, 5 max par sécurité)
+  if (willResync) cartResync(baseTotal, shipGaps).catch((e) => logAction('Mise à jour du panier impossible : ' + e.message, 'erreur'));
+}
+// Port réel plus cher que prévu (vendeurs « suivi seulement ») : nouveau meilleur panier avec le vrai port. S'il est moins cher
+// que ton panier actuel au vrai port, sans rien demander : ajout des nouvelles offres, retrait de celles qui ne servent plus, récap.
+// « Total à payer » affiche le nouveau total, l'ancien barré.
+let totalWas = null; // { key, from, real, to }
+const RESYNC_MAX = 5; // mises à jour à la suite au maximum (sécurité)
+let resyncDepth = 0, lastAddBanner = '', resyncInfo = null;
+const resyncNote = (msg) => bannerHtml((lastAddBanner ? lastAddBanner + '<br>' : '') + '↻ ' + esc(msg)); // sous le bandeau de l'ajout
+async function cartResync(prevTotal, gaps) {
+  const real = Math.round((prevTotal + gaps.reduce((t, g) => t + g.now - g.was, 0)) * 100) / 100; // ancien panier, vrai port
+  await refreshBest(true);
+  if (!lastResult) return;
+  const now = lastResult.r.total;
+  totalWas = { key: compareSig(lastResult.lines), from: prevTotal, real, to: now };
+  renderBest();
+  if (now > real - 0.01) return resyncNote((TF('Recalculé avec le vrai port : {n}. Ton panier Cardmarket actuel reste le meilleur, rien à changer.', { n: euro(now) })));
+  resyncDepth++;
+  resyncInfo = { from: real, to: now };
+  await addToCart(lastResult.r.orders, null, 'resync');
 }
 
 // ---------- Comparateur : Shopping Wizard de Cardmarket (même liste, mêmes filtres) ----------
@@ -2556,7 +2659,8 @@ function bestSig(lines) {
   const st = Object.keys(settings).filter((k) => !/avg|time|seen|tuto|cmWants|log|uiLang|view|zoom|width|banner|v1\d\d/i.test(k)).sort().map((k) => k + '=' + JSON.stringify(settings[k])).join(';');
   const sh = Object.keys(shipTables).sort().map((k) => k + ':' + (Array.isArray(shipTables[k]) ? shipTables[k].length : '')).join(',');
   const ln = lines.map((l) => l.id + 'x' + l.qty + ':' + l.offers.map((o) => artKey(o) + '@' + o.price + '/' + o.qty).join(',')).join('|');
-  let h = 5381; const str = st + '#' + sh + '#' + ln;
+  const ss = Object.keys(shipSeen).filter((k) => shipSeenOf(k)).sort().join(',');
+  let h = 5381; const str = st + '#' + sh + '#' + ln + '#' + ss;
   for (let i = 0; i < str.length; i++) h = ((h * 33) ^ str.charCodeAt(i)) >>> 0;
   return h + ':' + str.length;
 }
@@ -2669,7 +2773,7 @@ function renderBest() {
   // tuiles
   const saving = r.naive.total - r.total;
   h += `<div class="tiles">
-    <div class="tile main"><div class="k">Total à payer</div><div class="v">${euro(shownTotal(r))}</div>${cartAdjOk() ? `<div class="k was">${esc(TF('avant les remplacements : {a}', { a: euro(cartAdj.base) }))}</div>` : ''}</div>
+    <div class="tile main"><div class="k">Total à payer</div><div class="v">${euro(shownTotal(r))}</div>${cartAdjOk() ? `<div class="k was">${esc(TF('avant les remplacements : {a}', { a: euro(cartAdj.base) }))}</div>` : ''}${totalWas && totalWas.key === compareSig(lastResult.lines) && Math.abs(totalWas.to - r.total) < 0.006 && Math.abs(totalWas.from - r.total) > 0.004 ? `<div class="k was"><s>${euro(totalWas.from)}</s> · ${esc(TF('ancien panier avec le vrai port : {a}', { a: euro(totalWas.real) }))}</div>` : ''}</div>
     <div class="tile"><div class="k">Cartes</div><div class="v">${euro(r.items)}</div><div class="k" style="margin-top:4px">${(() => { const nb = r.orders.reduce((a, o) => a + o.n, 0), nu = r.unavailable.length; return esc(TP(`${nb} carte${nb > 1 ? 's' : ''} dans le panier`, '{n} carte(s) dans le panier', { n: nb })) + (nu ? ' · ' + esc(TP(`${nu} introuvable${nu > 1 ? 's' : ''}`, '{n} introuvable(s)', { n: nu })) : ''); })()}</div></div>
     <div class="tile"><div class="k">${TP(`Frais de port · ${r.orders.length} commande${r.orders.length > 1 ? 's' : ''}`, 'Frais de port · {n} commande(s)', { n: r.orders.length })}</div><div class="v">${euro(r.ship)}</div>${r.duty > 0.004 ? `<div class="k" style="margin-top:4px">${esc(TF('+ douane / TVA ≈ {a}', { a: euro(r.duty) }))}</div>` : ''}${r.trust > 0.004 ? `<div class="k" style="margin-top:4px" title="${esc(T(TRUST_TIP))}">${esc(TF('+ Trustee Service ≈ {a}', { a: euro(r.trust) }))}</div>` : ''}</div>
     ${compareTile(r, lines)}
@@ -2703,7 +2807,7 @@ function renderBest() {
       <div class="oh" data-toggle>
         <span class="chev">▾</span>
         <div><div class="who">${(() => { const c = countryId(o.lines[0]?.opt.picked[0]?.country || ''); return c ? `<span class="flag" title="${esc(cLabel(c, countryName(c)))}">${flagOf(c)}</span> ` : ''; })()}<a href="${esc(sellerUrl(o.seller, game))}" target="_blank">${esc(o.seller)}</a></div>
-          <div class="tags"><span class="tag">${TP(`${o.n} carte${o.n > 1 ? 's' : ''}`, '{n} carte(s)', { n: o.n })}</span><span class="tag ok"${o.fixed ? ` title="${esc(T('Port indiqué par le vendeur sur l\'offre (produit scellé : booster, deck, boîte…)'))}"` : ''}>${esc(o.fixed ? T('Port du vendeur') : o.shipName)} ${euro(o.ship)}</span>${o.tracked ? '<span class="tag warn">envoi suivi seulement</span>' : ''}${o.duty > 0.004 ? `<span class="tag warn" title="${esc(T('Vendeur hors de ta zone douanière : TVA à l\'import + droit de douane / frais de dédouanement (estimation)'))}">${esc(TF('douane ≈ {a}', { a: euro(o.duty) }))}</span>` : ''}${o.trust > 0.004 ? `<span class="tag" title="${esc(T(TRUST_TIP))}">Trustee ${euro(o.trust)}</span>` : ''}</div></div>
+          <div class="tags"><span class="tag">${TP(`${o.n} carte${o.n > 1 ? 's' : ''}`, '{n} carte(s)', { n: o.n })}</span><span class="tag ok"${o.fixed ? ` title="${esc(T('Port indiqué par le vendeur sur l\'offre (produit scellé : booster, deck, boîte…)'))}"` : ''}>${esc(o.fixed ? T('Port du vendeur') : o.shipName)} ${euro(o.ship)}</span>${o.tracked ? `<span class="tag warn"${shipSeenOf(o.seller) ? ` title="${esc(T('Vu dans ton panier Cardmarket : ce vendeur ne propose qu\'un envoi suivi'))}"` : ''}>envoi suivi seulement</span>` : ''}${o.duty > 0.004 ? `<span class="tag warn" title="${esc(T('Vendeur hors de ta zone douanière : TVA à l\'import + droit de douane / frais de dédouanement (estimation)'))}">${esc(TF('douane ≈ {a}', { a: euro(o.duty) }))}</span>` : ''}${o.trust > 0.004 ? `<span class="tag" title="${esc(T(TRUST_TIP))}">Trustee ${euro(o.trust)}</span>` : ''}</div></div>
         <div class="tot"><b>${euro(o.total)}</b><span>${euro(o.items)} + port ${euro(o.ship)}${o.duty > 0.004 ? ` + ${esc(T('douane'))} ${euro(o.duty)}` : ''}${o.trust > 0.004 ? ` + Trustee ${euro(o.trust)}` : ''}</span></div>
         <button class="btn ghost sm" data-cart="${esc(o.seller)}" title="Ajouter seulement cette commande au panier Cardmarket">🛒 Ajouter</button>
       </div>
@@ -2789,6 +2893,9 @@ function renderSettings() {
   $('nBlocked').textContent = bl.length ? `(${bl.length})` : '';
   $('blockedList').innerHTML = bl.length ? bl.map((s) => `<span class="chip on" data-unblock="${esc(s)}" title="${esc(T('Débloquer'))}">${esc(s)} ✕</span>`).join('') : `<span class="muted">${esc(T('Aucun. Bloque un vendeur avec 🚫 sur une page Cardmarket.'))}</span>`;
   $('nIgnored').textContent = TF('{n} offre(s)', { n: Object.keys(ignored).length });
+  const ts = Object.keys(shipSeen).filter((k) => shipSeenOf(k)).sort();
+  $('nShipSeen').textContent = ts.length ? `(${ts.length})` : '';
+  $('shipSeenList').innerHTML = ts.length ? ts.map((k) => `<span class="chip on" data-unship="${esc(k)}" title="${esc(T('Oublier'))}">${esc(shipSeen[k].seller || k)} · ${euro(shipSeen[k].cost)} ✕</span>`).join('') : `<span class="muted">${esc(T('Aucun pour l\'instant : c\'est appris tout seul en lisant ton panier Cardmarket.'))}</span>`;
 }
 
 // ---------- UI générale ----------
@@ -3146,6 +3253,8 @@ $('v-settings').addEventListener('click', (e) => {
   }
   const ub = e.target.closest('[data-unblock]');
   if (ub) { delete blocked[ub.dataset.unblock]; chrome.storage.local.set({ cmBlocked: blocked }); renderSettings(); }
+  const us = e.target.closest('[data-unship]');
+  if (us) { delete shipSeen[us.dataset.unship]; saveShipSeen(); renderSettings(); }
 });
 $('sellerScope').addEventListener('change', (e) => {
   const v = e.target.value;
@@ -3393,6 +3502,10 @@ const WN_13 = [
 ];
 // Historique complet : toutes les nouveautés, version par version (la plus récente en haut)
 const CHANGELOG = [
+  ['1.52', [
+    ['📦 Port réel du panier', "Certains vendeurs n'envoient qu'en colis suivi, et ça ne se voit pas sur leurs offres (ex. 16,04 € au lieu d'une lettre à 2,60 €). Après l'ajout au panier, l'extension lit le port de chaque vendeur dans ton panier Cardmarket, te prévient si c'est plus cher que prévu et retient ces vendeurs : le prochain calcul les compte au bon prix. La liste est dans ⚙ Réglages, tu peux en oublier un d'un clic."],
+    ['↻ Panier mis à jour tout seul', "Si « Tout ajouter » découvre un de ces vendeurs, le meilleur panier est recalculé tout de suite avec le vrai port. S'il est moins cher que ton panier actuel, l'extension ajoute toute seule les nouvelles offres, retire celles qui ne servent plus et te fait le récap, sans rien te demander (et recommence si la mise à jour découvre encore un vendeur). « Total à payer » montre le nouveau total, l'ancien barré."],
+  ]],
   ['1.51', [
     ['🎓 Fin du tuto', "Le tuto te fait remettre 🔍 Long à la fin (sinon tes scans restaient en ⚡ Rapide), puis te propose de rejoindre le Discord pour signaler un problème ou proposer une idée. Et des confettis pour fêter ça 🎉"],
     ['❄ Thème de Noël', "Neige, guirlande et touches de rouge et de vert : il s'allume tout seul le 1er décembre à minuit et s'éteint le 1er janvier à minuit."],
