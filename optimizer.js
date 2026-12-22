@@ -65,6 +65,7 @@
   }
   function shipping(n, value, tracked, S, table, fix) {
     fix = +fix || 0;
+    value = Math.round(value * 100) / 100; // 25.000000000000004 € (addition de prix) reste une commande de 25 €
     if (fix > 0) {
       const f = fixedShip(fix, value, tracked || !!S.alwaysTracked, table);
       if (n <= 0) return f;
@@ -458,6 +459,258 @@
     return assign;
   }
 
+  // ===== Recherche rapide, exemplaire par exemplaire (recuit simulé) =====
+  // Au lieu de choisir parmi des répartitions préparées, on déplace directement des exemplaires d'un vendeur à l'autre :
+  // toutes les répartitions sont possibles (même chez 4 vendeurs). Tout est en centimes entiers et le coût d'une commande
+  // (port + douane + Trustee) est mis en mémoire, donc un essai coûte moins d'une microseconde.
+  // Toujours le même résultat pour les mêmes offres (tirage au sort fixe). Renvoie des options, comme improve().
+  function anneal(P, starts, S, ms) {
+    const nL = P.L.length, ids = new Map(), names = [];
+    const sid = (s) => { let k = ids.get(s); if (k === undefined) { k = names.length; ids.set(s, k); names.push(s); } return k; };
+    const act = []; // cartes que l'on peut déplacer (assez d'exemplaires) ; les autres gardent leur choix de départ
+    const cand = [], pre = [], off = [], cap = [], pos = [];
+    let tot = 0;
+    for (let i = 0; i < nL; i++) {
+      const l = P.L[i];
+      if (!l.options.length || (l.offers || []).some((o) => +o.ship > 0)) continue; // produit scellé (port affiché) : garde son vendeur
+      act.push(i);
+      const ss = [...l.copies.keys()].filter((s) => l.copies.get(s).length).sort((x, y) => l.copies.get(x)[0].price - l.copies.get(y)[0].price);
+      cand[i] = Int32Array.from(ss.map(sid));
+      cap[i] = Int32Array.from(ss.map((s) => l.copies.get(s).length));
+      pre[i] = ss.map((s) => { const a = [0]; let t = 0; for (const c of l.copies.get(s)) { t += Math.round(c.price * 100); a.push(t); } return a; });
+      off[i] = tot; tot += ss.length;
+    }
+    if (!act.length) return null;
+    const isAct = P.L.map(() => false); act.forEach((i) => { isAct[i] = true; });
+    const fixedOpt = (i) => (P.L[i].options.length ? starts[0][i] : P.L[i].fallback); // choix gardé tel quel
+    P.L.forEach((l, i) => { if (!isAct[i] && fixedOpt(i)) fixedOpt(i).sellers.forEach(sid); });
+    const nS = names.length;
+    for (const i of act) { const m = new Int16Array(nS).fill(-1); cand[i].forEach((s, c) => { m[s] = c; }); pos[i] = m; }
+
+    // articles qui ne bougent pas (pas assez d'exemplaires, produits scellés) : nombre de cartes, valeur, port affiché
+    const n0 = new Int32Array(nS), v0 = new Int32Array(nS), fx0 = new Float64Array(nS);
+    P.L.forEach((l, i) => { if (!isAct[i] && fixedOpt(i)) fixedOpt(i).parts.forEach((p) => { const k = ids.get(p.seller); n0[k] += p.units - (p.fxu || 0); v0[k] += Math.round(p.cost * 100); fx0[k] = Math.max(fx0[k], p.fx || 0); }); });
+
+    // coût d'une commande : même règle que shipping + customs + trustee, avec une mémoire par (vendeurs du même type, nombre, valeur)
+    const types = new Map(), memo = [], typeOf = new Int32Array(nS);
+    names.forEach((s, k) => {
+      const table = P.sellerTable.get(s), rule = P.sellerCustoms.get(s), tr = !!P.sellerTracked.get(s), pro = !!P.sellerPro.get(s);
+      let byT = types.get(table || null); if (!byT) types.set(table || null, byT = new Map());
+      let byR = byT.get(rule || null); if (!byR) byT.set(rule || null, byR = {});
+      const key = (tr ? 2 : 0) + (pro ? 1 : 0) + 4 * Math.round(fx0[k] * 100);
+      if (byR[key] === undefined) { byR[key] = memo.length; memo.push({ s, table, rule, tr, pro, fx: fx0[k] }); }
+      typeOf[k] = byR[key];
+    });
+    const FB = 19, fMask = (1 << FB) - 1, fV = new Int32Array(1 << FB).fill(-1), fN = new Int32Array(1 << FB), fC = new Int32Array(1 << FB);
+    // (tableau direct : une case par commande déjà vue, écrasée si une autre tombe au même endroit)
+    const fee = (k, n, v) => {
+      const ty = typeOf[k];
+      if (n <= 0 && !(memo[ty].fx > 0)) return 0;
+      const nt = n * 4096 + ty, h = (Math.imul(v, 0x9E3779B1) ^ Math.imul(nt, 0x85EBCA6B)) >>> (32 - FB) & fMask;
+      if (fV[h] === v && fN[h] === nt) return fC[h];
+      const t = memo[ty], val = v / 100, sh = shipping(n, val, t.tr, S, t.table, t.fx);
+      const c = Math.round((sh.cost + customs(val, sh.cost, t.rule) + trustee(val, sh, t.pro)) * 100);
+      fV[h] = v; fN[h] = nt; fC[h] = c;
+      return c;
+    };
+
+    let seed = 20261222;
+    const rnd = () => { seed = (seed + 0x6D2B79F5) | 0; let x = Math.imul(seed ^ (seed >>> 15), 1 | seed); x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x; return ((x ^ (x >>> 14)) >>> 0) / 4294967296; };
+
+    const X = new Uint16Array(tot), N = new Int32Array(nS), V = new Int32Array(nS);
+    const used = P.L.map(() => []); // vendeurs (rang) utilisés par chaque carte
+    let cost = 0;
+    const bestX = new Uint16Array(tot); let bestC = Infinity;
+    // journal des changements, pour pouvoir annuler un essai composé
+    let log = null;
+    const put = (i, c, k) => { // ajoute k exemplaires (k peut être négatif) de la carte i chez son vendeur de rang c
+      const o = off[i] + c, s = cand[i][c], a = X[o], b = a + k, d = pre[i][c][b] - pre[i][c][a];
+      cost += d - fee(s, N[s], V[s]);
+      N[s] += k; V[s] += d; X[o] = b;
+      cost += fee(s, N[s], V[s]);
+      if (!a) used[i].push(c); else if (!b) { const u = used[i]; u[u.indexOf(c)] = u[u.length - 1]; u.pop(); }
+      if (log) log.push(i, c, k);
+    };
+    const undo = () => { const l = log; log = null; for (let z = l.length - 3; z >= 0; z -= 3) put(l[z], l[z + 1], -l[z + 2]); };
+    const dMove = (i, a, b, k) => { // effet sur le total : k exemplaires de la carte i passent du vendeur a au vendeur b
+      const xa = X[off[i] + a], xb = X[off[i] + b], pa = pre[i][a], pb = pre[i][b], sa = cand[i][a], sb = cand[i][b];
+      const da = pa[xa - k] - pa[xa], db = pb[xb + k] - pb[xb];
+      return da + db + fee(sa, N[sa] - k, V[sa] + da) - fee(sa, N[sa], V[sa]) + fee(sb, N[sb] + k, V[sb] + db) - fee(sb, N[sb], V[sb]);
+    };
+    const recount = () => {
+      N.set(n0); V.set(v0); cost = 0;
+      for (const i of act) { used[i].length = 0; for (let c = 0; c < cand[i].length; c++) { const x = X[off[i] + c]; if (x) { used[i].push(c); const s = cand[i][c]; N[s] += x; V[s] += pre[i][c][x]; cost += pre[i][c][x]; } } }
+      for (let s = 0; s < nS; s++) cost += fee(s, N[s], V[s]);
+    };
+    const load = (assign) => {
+      X.fill(0);
+      for (const i of act) for (const p of assign[i].parts) X[off[i] + pos[i][ids.get(p.seller)]] = p.units;
+      recount();
+    };
+    const keep = () => { if (cost < bestC) { bestC = cost; bestX.set(X); } };
+
+    const stamp = new Int32Array(nS); let tick = 0; const open = [];
+    const listOpen = () => { tick++; open.length = 0; for (const i of act) for (const c of used[i]) { const s = cand[i][c]; if (stamp[s] !== tick) { stamp[s] = tick; open.push(s); } } return open; };
+    // meilleur endroit pour k exemplaires de la carte i qui sont chez a (parmi les vendeurs du panier + les moins chers), sauf « ban »
+    const bestTo = (i, a, k, ban) => {
+      let bc = -1, bd = Infinity; const xo = off[i], C = cand[i];
+      const test = (c) => { if (c < 0 || c === a || C[c] === ban || cap[i][c] - X[xo + c] < k) return; const d = dMove(i, a, c, k); if (d < bd) { bd = d; bc = c; } };
+      for (const s of open) test(pos[i][s]);
+      const m = Math.min(C.length, 12); for (let c = 0; c < m; c++) test(c);
+      return bc;
+    };
+    // vide une commande : ses exemplaires partent un par un (ou par paquet) au meilleur endroit
+    const close = (s, one) => { // one : un par un, sinon par paquets
+      listOpen();
+      const L2 = act.filter((i) => pos[i][s] >= 0 && X[off[i] + pos[i][s]] > 0);
+      for (let z = L2.length - 1; z > 0; z--) { const y = Math.floor(rnd() * (z + 1)); const t = L2[z]; L2[z] = L2[y]; L2[y] = t; }
+      for (const i of L2) {
+        const a = pos[i][s];
+        while (X[off[i] + a] > 0) {
+          let k = one ? 1 : X[off[i] + a], c = bestTo(i, a, k, s);
+          while (c < 0 && k > 1) { k--; c = bestTo(i, a, k, s); }
+          if (c < 0) return false;
+          put(i, a, -k); put(i, c, k);
+          const t = cand[i][c]; if (stamp[t] !== tick) { stamp[t] = tick; open.push(t); }
+        }
+      }
+      return true;
+    };
+    // valeur max d'un envoi NON suivi, par type de vendeur (0 : toujours suivi, rien à gagner)
+    const lims = memo.map((t) => { if (t.tr || S.alwaysTracked || !t.table) return 0; let m = 0; for (const x of t.table) if (!x.virtual && !x.tracked && isFinite(x.maxValue) && x.maxValue > m) m = x.maxValue; return Math.round(m * 100); });
+    // allège une commande : ses exemplaires partent UN PAR UN ailleurs, les plus chers d'abord, jusqu'à repasser sous la limite de la
+    // lettre simple (3 cartes à 16 € chez le même vendeur = colis suivi ; chez 3 vendeurs = 3 lettres)
+    const lighten = (s, max, luck) => {
+      listOpen();
+      const lim = lims[typeOf[s]];
+      if (!lim || V[s] <= lim) return false;
+      for (let g = 0; g < max && V[s] > lim; g++) {
+        let bi = -1, bp = -1;
+        for (const i of act) {
+          const a = pos[i][s]; if (a < 0) continue; const x = X[off[i] + a]; if (!x) continue;
+          const p = (pre[i][a][x] - pre[i][a][x - 1]) * (luck ? 0.3 + rnd() : 1);
+          if (p > bp) { bp = p; bi = i; }
+        }
+        if (bi < 0) return false;
+        const a = pos[bi][s], c = bestTo(bi, a, 1, s);
+        if (c < 0) return false;
+        put(bi, a, -1); put(bi, c, 1);
+        const t = cand[bi][c]; if (stamp[t] !== tick) { stamp[t] = tick; open.push(t); }
+      }
+      return V[s] <= lim;
+    };
+    // amène chez un vendeur tout ce qui y est moins cher (à la carte) que là où c'est
+    const pull = (s, slack) => {
+      for (const i of act) {
+        const b = pos[i][s]; if (b < 0) continue;
+        for (const a of used[i].slice()) {
+          if (a === b) continue;
+          const k = Math.min(X[off[i] + a], cap[i][b] - X[off[i] + b]);
+          if (k < 1) continue;
+          const pa = pre[i][a], pb = pre[i][b], xa = X[off[i] + a], xb = X[off[i] + b];
+          if (pa[xa - k] - pa[xa] + pb[xb + k] - pb[xb] <= slack) { put(i, a, -k); put(i, b, k); }
+        }
+      }
+    };
+    // descente : tant qu'un déplacement fait baisser le total. rapide = vendeurs du panier + les 12 moins chers seulement
+    const descend = (quick) => {
+      for (let again = true, g = 0; again && g < 50; g++) {
+        again = false; listOpen();
+        for (const i of act) for (const a of used[i].slice()) for (let k = X[off[i] + a]; k >= 1; k--) {
+          if (X[off[i] + a] < k) continue;
+          let bc = -1, bd = -0.5; const C = cand[i], xo = off[i];
+          const test = (c) => { if (c < 0 || c === a || cap[i][c] - X[xo + c] < k) return; const d = dMove(i, a, c, k); if (d < bd) { bd = d; bc = c; } };
+          if (quick) { for (const s of open) test(pos[i][s]); const m = Math.min(12, C.length); for (let c = 0; c < m; c++) test(c); } else for (let c = 0; c < C.length; c++) test(c);
+          if (bc >= 0) { put(i, a, -k); put(i, bc, k); again = true; }
+        }
+      }
+    };
+    // vendeurs qui ont le plus de tes cartes, à un prix correct
+    const cov = new Float64Array(nS);
+    for (const i of act) { const m = Math.min(cand[i].length, 150); for (let c = 0; c < m; c++) cov[cand[i][c]] += Math.min(cap[i][c], P.L[i].qty) / P.L[i].qty; }
+    const order = [...cov.keys()].filter((s) => cov[s] > 0).sort((a, b) => cov[b] - cov[a] || a - b).slice(0, 200);
+
+    const units = act.reduce((t, i) => t + P.L[i].qty, 0);
+    const t0 = Date.now(), late = () => Date.now() - t0 > ms;
+    const heads = []; // meilleurs départs, tous différents
+    const note = () => { if (heads.some((h) => h.c === cost)) return; heads.push({ c: cost, x: X.slice() }); heads.sort((a, b) => a.c - b.c); if (heads.length > 4) heads.pop(); };
+    for (const st of starts) { load(st); keep(); descend(); keep(); note(); }
+    // un départ par « gros » vendeur : on lui prend tout ce qu'il a (à un écart de prix près), puis on complète
+    const base = heads[0].x;
+    for (const s of order.slice(0, 60)) for (const gap of [20, 1e9]) { if (Date.now() - t0 > ms / 5) break; X.set(base); recount(); pull(s, gap); descend(true); for (const q of listOpen().slice()) if (lims[typeOf[q]] && V[q] > lims[typeOf[q]]) { const c0 = cost; log = []; if (lighten(q, 30, false) && cost < c0) log = null; else undo(); } keep(); note(); }
+    const PC = 0.95;
+    // RUNS essais libres, puis KR essais limités aux vendeurs des 10 meilleurs paniers trouvés (on combine leurs bonnes idées)
+    const RUNS = 12, KR = 12, ITER = Math.min(1200000, 60000 + units * 1500);
+    let stop = false;
+    const ends = []; // paniers finis, différents
+    const endNote = () => { if (ends.some((e) => e.c === cost)) return; ends.push({ c: cost, x: X.slice() }); ends.sort((a, b) => a.c - b.c); if (ends.length > 10) ends.pop(); };
+    let near = act.reduce((m, i) => { m[i] = cand[i].map((_, c) => c); return m; }, []);
+    const all = near;
+    const restrict = () => { const U = new Uint8Array(nS); for (const e of ends) for (const i of act) for (let c = 0; c < cand[i].length; c++) if (e.x[off[i] + c]) U[cand[i][c]] = 1;
+      near = []; for (const i of act) near[i] = Int32Array.from([...all[i]].filter((c) => U[cand[i][c]])); };
+    for (let run = 0; run < RUNS + KR && !stop; run++) {
+      if (run < RUNS && ends.length && Date.now() - t0 > ms * 0.4) run = RUNS; // PC lent : on garde du temps pour la 2e partie
+      if (run >= RUNS) restrict();
+      X.set(run < heads.length ? heads[run].x : bestX); recount();
+      const T0 = run >= RUNS ? [100, 50, 150][(run - RUNS) % 3] : [100, 60, 160, 60, 100, 60][run % 6], T1 = 1.5, dec = Math.pow(T1 / T0, 1 / (ITER / 256));
+      let T = T0;
+      for (let it = 0; it < ITER; it++) {
+        if (!(it & 255)) { T *= dec; if (!(it & 4095) && Date.now() - t0 > ms * 0.75) { stop = true; break; } }
+        const r = rnd();
+        if (r < PC) {
+          const i = act[Math.floor(rnd() * act.length)], u = used[i], a = u[u.length === 1 ? 0 : Math.floor(rnd() * u.length)], C = cand[i];
+          if (C.length < 2) continue;
+          let b;
+          if (r < 0.55) { const j = act[Math.floor(rnd() * act.length)], w = used[j]; b = pos[i][cand[j][w[Math.floor(rnd() * w.length)]]]; if (b < 0) continue; } else { const z = rnd(), Q = near[i]; b = run >= RUNS ? Q[Math.floor(z * Q.length)] : Math.floor(z * z * z * C.length); }
+          if (b === a) continue;
+          const xa = X[off[i] + a], room = cap[i][b] - X[off[i] + b];
+          if (room < 1) continue;
+          let k = xa < room ? xa : room; if (k > 1 && rnd() < 0.4) k = 1 + Math.floor(rnd() * k);
+          const d = dMove(i, a, b, k);
+          if (d <= 0 || rnd() < Math.exp(-d / T)) { put(i, a, -k); put(i, b, k); if (cost < bestC) keep(); }
+        } else {
+          const c0 = cost; log = [];
+          let ok = true;
+          const z0 = (r - PC) / (1 - PC);
+          if (z0 < 0.6) { const j = act[Math.floor(rnd() * act.length)], w = used[j], s = cand[j][w[Math.floor(rnd() * w.length)]], lim = lims[typeOf[s]]; ok = lim && V[s] > lim && z0 < 0.4 ? lighten(s, 12, true) : close(s, rnd() < 0.5); } else {
+            const j = act[Math.floor(rnd() * act.length)], z = rnd(), s = run >= RUNS ? cand[j][near[j][Math.floor(z * near[j].length)]] : cand[j][Math.floor(z * z * cand[j].length)];
+            pull(s, rnd() < 0.5 ? 0 : Math.floor(rnd() * 40));
+          }
+          const d = cost - c0;
+          if (ok && (d <= 0 || rnd() < Math.exp(-d / T))) { log = null; if (cost < bestC) keep(); } else undo();
+        }
+      }
+      descend(); keep(); endNote(); // le point d'arrivée de cet essai, bien fini
+    }
+    // vérification finale, vendeur par vendeur : « et si on ouvrait celui-ci ? », « et si on fermait celui-là ? »
+    for (let again = true, g = 0; again && g < 6 && !late(); g++) {
+      again = false;
+      for (const s of order) {
+        for (const how of [0, 25, -1, -3, -2]) {
+          X.set(bestX); recount();
+          if (how === -2) { if (N[s] <= n0[s] || !lighten(s, 30, false)) continue; } else if (how < 0) { if (N[s] <= n0[s] || !close(s, how === -3)) continue; } else pull(s, how);
+          descend(true);
+          if (cost < bestC) { keep(); again = true; }
+        }
+        if (late()) break;
+      }
+      X.set(bestX); recount(); descend(); if (cost < bestC) { keep(); again = true; }
+    }
+    // retour aux options habituelles (les mêmes offres, les moins chères de chaque vendeur)
+    return P.L.map((l, i) => {
+      if (!isAct[i]) return fixedOpt(i) || null;
+      const parts = [];
+      for (let c = 0; c < cand[i].length; c++) {
+        const x = bestX[off[i] + c]; if (!x) continue;
+        const seller = names[cand[i][c]], cs = l.copies.get(seller).slice(0, x), byOffer = new Map();
+        cs.forEach((e) => byOffer.set(e.o, (byOffer.get(e.o) || 0) + 1));
+        parts.push({ seller, units: x, cost: cs.reduce((t, e) => t + e.price, 0), picked: [...byOffer].map(([o, t]) => ({ ...o, take: t })) });
+      }
+      parts.sort((a, b) => b.units - a.units || a.cost - b.cost);
+      return mkOpt(parts, l.qty);
+    });
+  }
+
   function optimize(lines, settings) {
     const S = { ...DEFAULTS, ...(settings || {}) };
     const P = buildProblem(lines, S);
@@ -470,10 +723,14 @@
     const coverage = new Map();
     P.L.forEach((l) => l.options.forEach((o) => { if (!o.multi) coverage.set(o.seller, (coverage.get(o.seller) || 0) + 1); }));
     const deep = !!S.deep; // recherche approfondie : plus lente (quelques secondes de plus) mais trouve encore mieux
-    const budget = deep ? (+S.searchMs || 12000) : 6000;
+    const budget = deep ? (+S.searchMs || 12000) : 6000; // (recherche rapide : 6 s au plus, 3 s en général)
     const topSellers = [...coverage.entries()].sort((a, b) => b[1] - a[1]).slice(0, deep ? 60 : 25).map((e) => e[0]);
     const pref = (l, i, s) => l.options.find((o) => !o.multi && o.seller === s) || l.options.find((o) => o.sellers.includes(s)) || base[i];
 
+    // produits scellés (port affiché par le vendeur) dans la liste : l'ancienne recherche choisit d'abord leur vendeur,
+    // puis la recherche rapide place les cartes autour
+    const sealed = P.L.some((l) => (l.offers || []).some((o) => +o.ship > 0));
+    const fast = deep && !S.oldSearch && !sealed;
     const starts = [base.slice()];
     // départ imposé (ex. le panier du Shopping Wizard) : testé en premier, donc le résultat ne peut pas être plus cher que lui
     const seedOpt = (l, i, v) => {
@@ -486,21 +743,24 @@
     };
     const seedList = (S.seeds || []).concat(S.seed ? [S.seed] : []).filter(Boolean);
     for (const seed of seedList.slice().reverse()) starts.unshift(P.L.map((l, i) => seedOpt(l, i, seed[l.id])));
-    for (const s of topSellers) starts.push(P.L.map((l, i) => pref(l, i, s)));
+    const nSeeds = starts.length;
+    for (const s of fast ? topSellers.slice(0, 5) : topSellers) starts.push(P.L.map((l, i) => pref(l, i, s)));
 
     let best = null;
+    const good = []; // meilleurs paniers trouvés ici, points de départ de la recherche rapide
     const tStart = Date.now();
     for (const st of starts) {
-      if (best && Date.now() - tStart > (deep ? budget / 2 : 6000)) break; // garde-fou : jamais plus de quelques secondes
+      // garde-fou : jamais plus de quelques secondes (les départs imposés passent toujours)
+      if (best && Date.now() - tStart > (fast ? 700 : deep ? budget / 2 : 6000) && !(fast && starts.indexOf(st) < nSeeds)) break;
       const a = improve(P, st, S);
       const ev = evaluate(P, a, S);
+      if (fast) good.push({ a: a.slice(), t: ev.total });
       if (!best || ev.total < best.ev.total - 1e-9) best = { assign: a.slice(), ev };
     }
     // dernier passage sur la meilleure solution, avec les échanges entre commandes
     { const a = improve(P, best.assign.slice(), S, true); const ev = evaluate(P, a, S); if (ev.total < best.ev.total - 1e-9) best = { assign: a.slice(), ev }; }
 
-
-    if (deep) {
+    if (deep && !fast) {
       // petite liste : on essaie TOUTES les combinaisons (résultat exact)
       const sizes = P.L.map((l) => Math.max(1, l.options.length));
       const combos = sizes.reduce((t, n) => (t > 1e7 ? t : t * n), 1);
@@ -533,6 +793,12 @@
           if (ev.total < best.ev.total - 1e-9) { best = { assign: b2.slice(), ev }; stale = 0; } else stale++;
         }
       }
+    }
+
+    if (deep && !S.oldSearch) {
+      good.push({ a: best.assign, t: best.ev.total });
+      const a = anneal(P, good.sort((x, y) => x.t - y.t).slice(0, 4).map((g) => g.a), S, Math.min(budget, 6000));
+      if (a) { const ev = evaluate(P, a, S); if (ev.total < best.ev.total - 1e-9) best = { assign: a.slice(), ev }; }
     }
 
     // Finition : chez les vendeurs déjà dans le panier, on essaie toutes les répartitions de chaque carte

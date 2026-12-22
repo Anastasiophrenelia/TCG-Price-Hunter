@@ -191,7 +191,9 @@ details.manual summary { cursor: pointer; color: var(--mut); font-size: 12px; }
 #banner a.cmlink { color: #ffd76a; font-weight: 700; text-decoration: underline; }
 .logo .logolink { display: block; color: var(--mut); font-size: 12px; text-decoration: none; }
 .logo .logolink:hover { color: #6cb0ff; text-decoration: underline; }
-.hdrbtns { display: flex; gap: 10px; align-items: center; }
+.hdrbtns { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; align-items: center; min-width: 0; } /* passe à la ligne au lieu de déborder */
+.hdrbtns .btn { white-space: nowrap; }
+#v-scanned > .vh > div:first-child { flex: 1 0 300px; max-width: 420px; }
 #uiLang { background: var(--panel2, #1d2230); color: inherit; border: 1px solid var(--line, #2c3345); border-radius: 8px; padding: 8px 10px; font: inherit; cursor: pointer; }
 select:disabled { opacity: .55; cursor: not-allowed; }
 

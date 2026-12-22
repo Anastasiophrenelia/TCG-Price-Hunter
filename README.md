@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://discord.gg/Vm8vfqznh2"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord"></a>
   <a href="https://ko-fi.com/anastasiophrenelia"><img src="https://img.shields.io/badge/Ko--fi-support%20the%20project-FF5E5B?style=flat-square&logo=kofi&logoColor=white" alt="Ko-fi"></a>
-  <img src="https://img.shields.io/badge/version-1.53-1b63e0?style=flat-square" alt="Version 1.53">
+  <img src="https://img.shields.io/badge/version-1.54-1b63e0?style=flat-square" alt="Version 1.54">
   <img src="https://img.shields.io/badge/license-all%20rights%20reserved-555?style=flat-square" alt="License">
 </p>
 
@@ -42,13 +42,17 @@ Works with every card sold on Cardmarket: Riftbound, Pokémon, Magic, One Piece,
 
 > ⚠️ Only add to your cart what you really plan to buy. Adding and removing cards over and over, or leaving them in the cart to hold them, can get your Cardmarket account banned.
 
-## 🆕 What's new in 1.53
+## 🆕 What's new in 1.54
 
-- **🧹 Safer cart removals**: a line that didn't go away on the first try (e.g. 3× the same card from one seller) is retried up to 2 times. The Cardmarket cart total shown at the end is read again after the removals, and the old "before replacements" gap no longer sticks around when the whole cart is redone.
+- **🏆 Cheaper best basket, faster**: new calculation: every copy can come from any seller, and thousands more ways to split are tried. On a real 21-card deck: €76.03 instead of €88.27, in 3 seconds instead of 12. The Long scan also skips pages that can't help any more.
+- **🛒 More accurate cart updates**: when a cart line has too many copies, only the extra ones are removed. If an offer goes away while adding, its replacement takes tracked-only sellers into account, is no longer removed by mistake, and the price difference shown includes all the shipping.
+- **🌍 Cardmarket in German, Spanish or Italian**: card languages and "tracked shipping required" sellers are now read correctly on these versions of the site.
+- **🪶 Light mode**: new button next to Export, for small PCs without a good graphics card: simple background, no animations or blur. The search and the calculation don't change.
 
 <details>
 <summary>🕘 Previous versions</summary>
 
+- **1.53**: safer cart removals (retried up to 2 times), cart total read again after the removals.
 - **1.52**: real shipping of each seller read in your Cardmarket cart; tracked-only sellers remembered; best cart recalculated and your cart updated automatically when it's cheaper.
 - **1.51**: tutorial ending (back to 🔍 Long, Discord invite, confetti); automatic ❄ Christmas theme from 1 December to 1 January; coffee button no longer overflows in German.
 - **1.50**: ★ star on shiny (foil) versions, checked during the "Choose myself" deck import so the binder opens with the stars in place.

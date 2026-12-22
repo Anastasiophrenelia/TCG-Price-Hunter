@@ -83,7 +83,7 @@ const TUTO_STEPS = [
 
 // 🎉 confettis de fin (rien si l'ordinateur demande moins d'animations)
 function tutoConfetti() {
-  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  if (document.documentElement.dataset.lite || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
   document.getElementById('ttConfetti')?.remove();
   const cv = document.createElement('canvas'); cv.id = 'ttConfetti';
   document.body.appendChild(cv);

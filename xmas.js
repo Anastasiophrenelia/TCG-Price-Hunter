@@ -7,7 +7,7 @@
 'use strict';
 (() => {
   const inSeason = (d = new Date()) => d.getMonth() === 11; // décembre = du 01/12 00:00 au 01/01 00:00
-  const calm = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const calm = () => document.documentElement.dataset.lite || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   const NS = 'http://www.w3.org/2000/svg';
   let on = false, raf = 0, cv = null, ctx = null, flakes = [], W = 0, H = 0, dpr = 1, wind = 0, t = 0, sprite = null;
   const added = [];
@@ -139,5 +139,6 @@
   function check() { const s = inSeason(); if (s !== on) { on = s; if (s) start(); else stop(); } }
   check();
   setInterval(check, 60 * 1000);
-  window.TPH_XMAS = { inSeason, check }; // (pour les tests)
+  window.TPH_XMAS = { inSeason, check, refresh: () => { if (on) { stop(); start(); } } }; // refresh : mode léger activé / coupé
+  // (pour les tests)
 })();

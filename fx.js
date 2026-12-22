@@ -28,7 +28,7 @@
       a: 0.18 + Math.random() * 0.5, amber: Math.random() > 0.35, t: Math.random() * 6.28,
     };
   }
-  const active = () => document.documentElement.dataset.theme === 'dark' && !document.hidden && !calm.matches;
+  const active = () => document.documentElement.dataset.theme === 'dark' && !document.documentElement.dataset.lite && !document.hidden && !calm.matches;
 
   function tick() {
     if (!active()) { running = false; ctx.clearRect(0, 0, w, h); return; }
@@ -52,6 +52,6 @@
   addEventListener('resize', resize);
   document.addEventListener('visibilitychange', start);
   calm.addEventListener('change', start);
-  new MutationObserver(start).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  new MutationObserver(start).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-lite'] });
   start();
 })();

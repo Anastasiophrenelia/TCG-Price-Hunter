@@ -963,3 +963,14 @@ html.xmas[data-theme=dark] .side .logo { position: relative; margin-top: 26px; }
 html.xmas[data-theme=dark] .langbar, html.xmas[data-theme=dark] .catbar, html.xmas[data-theme=dark] .panel, html.xmas[data-theme=dark] .tile { box-shadow: inset 0 1px 0 rgba(219,234,254,.22), 0 0 0 1px rgba(147,197,253,.06); }
 html.xmas[data-theme=dark] .fx-halo.fx-amber { opacity: .45; }
 @media (prefers-reduced-motion: reduce) { .xm-aurora i, .xm-lights .bulb { animation: none; } }
+
+/* ===== 🪶 Mode léger (petits PC) : ni animation, ni flou, ni gros effets ; décor fixe ===== */
+#liteBtn[aria-pressed=true] { border-color: #34d399 !important; color: #a7f3d0 !important; }
+#liteBtn[aria-pressed=true]::after { content: " ✓"; }
+html[data-lite] *, html[data-lite] *::before, html[data-lite] *::after { animation: none !important; transition: none !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+html[data-lite] #busyOverlay .spinner { animation: busyspin .9s linear infinite !important; } /* montre que ça travaille */
+html[data-lite] .fx-scene { filter: none !important; }
+html[data-lite] .fx-scene::after, html[data-lite] #fxEmbers, html[data-lite] #fxSnow, html[data-lite] .fx-scene :is(.fx-die, .fx-card, .fx-hand, .fx-dragon, .fx-spark, .xm-aurora) { display: none !important; }
+html[data-lite] .xm-lights ellipse { filter: none; }
+html[data-lite] :is(.row, .row img, .order, .panel, .tile, .btn, .langbar, .catbar, .filterbar, .cartbar) { box-shadow: none !important; }
+html[data-lite] #dkPick { background: #0b0e1a; }

@@ -5,9 +5,18 @@
  */
 // TCG Price Hunter — lecture des pages Cardmarket (partagé entre la page Cardmarket et le site de l'extension)
 (function (root) {
-  const TRACKED_RE = /envoi suivi|tracked|versichert|einschreiben/i;
-  const LANGS = ['Français', 'Anglais', 'Allemand', 'Espagnol', 'Italien', 'Chinois-S', 'Chinois-T', 'Japonais', 'Portugais', 'Russe', 'Coréen',
-    'French', 'English', 'German', 'Spanish', 'Italian', 'S-Chinese', 'T-Chinese', 'Japanese', 'Portuguese', 'Russian', 'Korean'];
+  const TRACKED_RE = /envoi suivi|tracked|versichert|einschreiben|sendungsverfolg|seguimiento|env[ií]o (certificado|rastread)|spedizion\S* (tracciat|tracciabil|raccomandat)/i;
+  // langue de la carte telle que Cardmarket l'affiche (site en français, anglais, allemand, espagnol, italien) -> toujours en français ici
+  const LANG_FR = {};
+  for (const [fr, ...names] of [
+    ['Français', 'French', 'Französisch', 'Francés', 'Francese'], ['Anglais', 'English', 'Englisch', 'Inglés', 'Inglese'],
+    ['Allemand', 'German', 'Deutsch', 'Alemán', 'Tedesco'], ['Espagnol', 'Spanish', 'Spanisch', 'Español', 'Spagnolo'],
+    ['Italien', 'Italian', 'Italienisch', 'Italiano'], ['Chinois-S', 'S-Chinese', 'S-Chinesisch', 'Chino-S', 'Cinese-S'],
+    ['Chinois-T', 'T-Chinese', 'T-Chinesisch', 'Chino-T', 'Cinese-T'], ['Japonais', 'Japanese', 'Japanisch', 'Japonés', 'Giapponese'],
+    ['Portugais', 'Portuguese', 'Portugiesisch', 'Portugués', 'Portoghese'], ['Russe', 'Russian', 'Russisch', 'Ruso', 'Russo'],
+    ['Coréen', 'Korean', 'Koreanisch', 'Coreano'],
+  ]) for (const n of [fr, ...names]) LANG_FR[n.toLowerCase()] = fr;
+  const langFr = (t) => LANG_FR[String(t || '').trim().toLowerCase()] || '';
 
   const tip = (el) =>
     (el ? el.getAttribute('aria-label') || el.getAttribute('data-bs-original-title') || el.getAttribute('title') || '' : '')
@@ -41,12 +50,12 @@
     const priceEl = [...r.querySelectorAll('.price-container .color-primary, .price-container, .color-primary')].find((e) => /\d/.test(e.textContent));
     const sellerTips = [...r.querySelectorAll('.seller-info [aria-label], .seller-info [data-bs-original-title], .seller-info [title]')].map(tip);
     // "Localisation de l'article: France" (attention : il y a aussi "Délai de livraison estimé pour X : 6 jours")
-    const locTip = sellerTips.find((t) => /localisation|item location|artikelstandort|ubicaci|posizione/i.test(t)) ||
+    const locTip = sellerTips.find((t) => /localisation|item location|artikelstandort|ubicaci|locazione|posizione/i.test(t)) ||
       sellerTips.find((t) => t.includes(':') && !/d[ée]lai|livraison|delivery|jours|days/i.test(t)) || '';
     const attrs = [...r.querySelectorAll('.product-attributes [aria-label], .product-attributes [data-bs-original-title], .product-attributes [title]')]
       .filter((el) => !el.closest('.article-condition'))
       .map(tip).filter(Boolean);
-    const lang = attrs.find((a) => LANGS.includes(a)) || '';
+    const langTip = attrs.find((a) => langFr(a)) || '', lang = langFr(langTip);
     const allTips = [...r.querySelectorAll('[aria-label], [data-bs-original-title], [title]')]
       .filter((el) => !el.closest('.product-comments') && !el.closest('.cmpm-ctl'))
       .map(tip);
@@ -74,10 +83,12 @@
       country: locTip ? locTip.split(':').pop().trim() : '',
       cond: r.querySelector('.article-condition .badge')?.textContent.trim() || '',
       lang,                                                  // Français, Anglais, Chinois-S…
-      extra: attrs.filter((a) => a !== lang).join(', '),     // Foil, etc.
+      extra: attrs.filter((a) => a !== langTip).join(', '),     // Foil, etc.
       rating: ratingEl ? (ratingEl.className.match(/fonticon-seller-rating-([a-z-]+)/) || [])[1] || '' : '',
       sales: parseSales(r),
-      tracked: allTips.some((t) => TRACKED_RE.test(t)) ? 1 : 0, // "Seulement en envoi suivi vers France"
+      // « Un envoi suivi est obligatoire pour ce vendeur » (icône .untracked) ou « Seulement en envoi suivi vers France » (✓ coloré) :
+      // les icônes sont les mêmes dans toutes les langues du site, le texte sert de secours
+      tracked: allTips.some((t) => TRACKED_RE.test(t)) || [...r.querySelectorAll('.untracked, .fonticon-check-circle.color-primary')].some((e) => !e.closest('.product-comments')) ? 1 : 0,
       restricted: restricted ? 1 : 0,                         // le vendeur ne vend pas cet article à ton compte
     };
   }
@@ -142,5 +153,5 @@
     };
   }
 
-  root.CMParse = { tip, sellerOf, parsePrice, parseSales, parseRow, productInfo, loadMoreParams, parseLoadMore, TRACKED_RE };
+  root.CMParse = { tip, sellerOf, parsePrice, parseSales, parseRow, productInfo, loadMoreParams, parseLoadMore, TRACKED_RE, langFr };
 })(typeof self !== 'undefined' ? self : globalThis);

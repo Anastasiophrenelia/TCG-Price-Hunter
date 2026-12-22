@@ -35,7 +35,6 @@ const LANGS = [ // nom affiché par Cardmarket -> code court
   ['Espagnol', 'ES'], ['Italien', 'IT'], ['Portugais', 'PT'], ['Russe', 'RU'], ['Chinois-T', 'ZH-T'],
 ];
 const LANG_CODE = Object.fromEntries(LANGS);
-const EN_TO_FR = { French: 'Français', English: 'Anglais', 'S-Chinese': 'Chinois-S', Korean: 'Coréen', Japanese: 'Japonais', German: 'Allemand', Spanish: 'Espagnol', Italian: 'Italien', Portuguese: 'Portugais', Russian: 'Russe', 'T-Chinese': 'Chinois-T' };
 const CONDS = [['MT', 'Mint'], ['NM', 'Near Mint'], ['EX', 'Excellent'], ['GD', 'Good'], ['LP', 'Light Played'], ['PL', 'Played'], ['PO', 'Poor']];
 const COND_RANK = Object.fromEntries(CONDS.map(([c], i) => [c, i + 1]));
 const RATING_RANK = { outstanding: 5, 'very-good': 4, good: 3, average: 2, bad: 1 };
@@ -173,8 +172,9 @@ const items = () => Object.values(list).sort((a, b) => (b.added || 0) - (a.added
 
 // ---------- Filtres des offres ----------
 const langOf = (o) => {
-  const l = (o.lang || '').split(',').map((x) => x.trim()).find((x) => LANG_CODE[x] || EN_TO_FR[x]) || '';
-  return EN_TO_FR[l] || l;
+  // (extra : scans d'avant la 1.54 faits sur le site allemand, espagnol ou italien, la langue y était rangée)
+  for (const x of ((o.lang || '') + ',' + (o.extra || '')).split(',')) { const l = CMParse.langFr(x); if (l) return l; }
+  return '';
 };
 const cardLangs = (it) => (Array.isArray(it.langs) ? it.langs : settings.defaultLangs || []);
 const cardCond = (it) => (it.cond != null ? it.cond : settings.defaultCond || '');
@@ -219,20 +219,25 @@ const fixCountry = (o) => { if (countryId(o.country)) return o; const c = seller
 function filteredOffers(it, langs = cardLangs(it)) {
   const s = scans[it.id];
   if (!s) return [];
-  const minC = cardCond(it);
   let all = s.offers;
   const ex = s.extra && langs.length && s.extra[langKey(langs)];
-  if (ex) { const seen = new Set(all.map(artKey)); all = all.concat(ex.offers.filter((o) => !seen.has(artKey(o)))); }
-  for (const extra of [s.wiz, s.stock]) if (extra && Date.now() - extra.date < 24 * 3600e3) { const seen = new Set(all.map(artKey)); all = all.concat(extra.offers.filter((o) => !seen.has(artKey(o)))); }
-  return all.map(fixCountry).map((o) => (!o.tracked && shipSeenOf(o.seller) ? { ...o, tracked: 1, shipSeen: 1 } : o)).filter((o) =>
-    inFrance(o) &&
+  // offre sans n° d'article (lue dans le Shopping Wizard) : c'est la même que celle du scan si vendeur, prix, état et langue sont pareils
+  const same = (o) => [o.seller, o.price, o.cond, langOf(o)].join('|');
+  const merge = (more) => { const seen = new Set(all.map(artKey)), alike = new Set(all.map(same)); all = all.concat(more.filter((o) => !seen.has(artKey(o)) && (o.aid || !alike.has(same(o))))); };
+  if (ex) merge(ex.offers);
+  for (const extra of [s.stock, s.wiz]) if (extra && Date.now() - extra.date < 24 * 3600e3) merge(extra.offers);
+  return all.map(fixCountry).map((o) => (!o.tracked && shipSeenOf(o.seller) ? { ...o, tracked: 1, shipSeen: 1 } : o)).filter((o) => okOffer(it, o, langs));
+}
+function okOffer(it, o, langs) {
+  const minC = cardCond(it);
+  return inFrance(o) &&
     (!langs.length || langs.includes(langOf(o))) &&
     (!minC || !o.cond || (COND_RANK[o.cond] || 9) <= COND_RANK[minC]) && // produits scellés : pas d'état
     (RATING_RANK[o.rating] || 0) >= (+settings.minRating || 0) &&
     !blocked[o.seller] &&
     !o.restricted &&                       // offre restreinte par le vendeur : impossible à acheter
     (!it.foil || (it.foil === 'Y') === isFoilOffer(o)) && // Magic : foil seulement / sans foil
-    !ignored[offerKey(it.id, o)]);
+    !ignored[offerKey(it.id, o)];
 }
 
 function ago(t) {
@@ -748,10 +753,10 @@ async function scanCard(id) {
   // découpage intelligent : une offre plus chère ne peut faire baisser le panier que de l'économie d'un envoi au plus.
   // Si la 50e offre coûte déjà plus que « la moins chère + un envoi », les autres pages ne servent à rien : 1 page suffit.
   // 3 modes (menu sous « Scanner ») : rapide = 1 page ; moyen (par défaut) = pages en plus seulement si elles peuvent servir ;
-  // long = ton pays découpé + chaque autre pays un par un, sans limite de prix
+  // long = ton pays découpé + chaque autre pays un par un, sauf si acheter la carte toute seule coûte déjà moins que la 50e offre
   const mode = scanMode();
   st.mode = mode;
-  st.cutoff = mode === 'long' ? Infinity : cutoffPrice(offers);
+  st.cutoff = mode === 'long' ? aloneCutoff(it, offers) : cutoffPrice(offers);
   if (mode !== 'fast' && lm && !job.noMore && offers.length >= 50 && lastPrice(offers) <= st.cutoff) {
     st.slices = sliceCountries(it, mode); st.left = mode === 'long' ? MAX_SLICES_LONG : MAX_SLICES;
     try { while (await scanMore(st)) { /* page suivante, sans pause */ } }
@@ -773,6 +778,22 @@ function cutoffPrice(offers) {
     job.shipMax = ship || 5; // tarifs pas encore chargés : 5 € par prudence
   }
   return Math.min(...p) + job.shipMax;
+}
+// mode Long : tout ce qui n'est pas sur la page coûte au moins le prix de la 50e offre. Si on peut acheter tous les exemplaires
+// séparément (carte + port + douane, chacun chez un vendeur différent) pour moins que ça, aucune autre page ne peut servir.
+// 2 € de marge, et au moins 3 exemplaires comptés (si tu augmentes la quantité après le scan)
+function aloneCutoff(it, offers) {
+  const S = { ...Optimizer.DEFAULTS, ...settings }, langs = scanLangOverride || cardLangs(it), best = new Map();
+  for (const o of offers) {
+    if (!(o.price > 0) || !okOffer(it, o, langs)) continue;
+    const table = shipTableFor(o.country);
+    if (!table) continue;
+    const sh = Optimizer.shipping(1, o.price, !!o.tracked, S, table, o.ship);
+    const c = o.price + sh.cost + Optimizer.customs(o.price, sh.cost, customsFor(o.country)) + Optimizer.trustee(o.price, sh, !!o.pro);
+    if (!(best.get(o.seller) <= c)) best.set(o.seller, c);
+  }
+  const all = [...best.values()].sort((a, b) => a - b), n = Math.max(3, +it.qty || 1);
+  return all.length >= n ? all[n - 1] + 2 : Infinity;
 }
 const artKey = (o) => o.aid || [o.seller, o.price, o.cond, o.lang, o.extra, o.qty].join('|');
 // pages en plus : TON pays (celui de livraison, pas forcément la France) coupé en particuliers / pros + power sellers,
@@ -820,7 +841,7 @@ async function scanMore(st) {
   for (const o of got) { const k = artKey(o); if (!st.seen.has(k)) { st.seen.add(k); st.offers.push(o); } }
   // ce groupe a encore plus de 50 offres : on le redécoupe (type de vendeur, puis langue).
   // Ton pays passe d'abord ; les autres pays aussi s'il reste de la place (utile si ton pays a peu d'offres, ex. Hongrie)
-  if (sl.pack && got.length >= 50 && CMParse.loadMoreParams(doc)) { // groupe de petits pays trop rempli : coupé en deux
+  if (sl.pack && got.length >= 50 && CMParse.loadMoreParams(doc) && lastPrice(got) <= st.cutoff) { // groupe de petits pays trop rempli : coupé en deux
     const h = Math.ceil(sl.c.length / 2);
     st.slices.unshift(...[sl.c.slice(0, h), sl.c.slice(h)].map((c) => (c.length > 1 ? { c, pack: true } : { c, one: true })));
     st.left++; // (le découpage ne mange pas le budget de pages)
@@ -831,7 +852,7 @@ async function scanMore(st) {
       const it = list[st.id] || {};
       const chosen = (scanLangOverride || cardLangs(it)).map((l) => CM_LANG_ID[l]).filter(Boolean);
       const counts = {};
-      if (chosen.length !== 1) got.forEach((o) => { const n = CM_LANG_ID[o.lang]; if (n && (!chosen.length || chosen.includes(n))) counts[n] = (counts[n] || 0) + 1; });
+      if (chosen.length !== 1) got.forEach((o) => { const n = CM_LANG_ID[langOf(o)]; if (n && (!chosen.length || chosen.includes(n))) counts[n] = (counts[n] || 0) + 1; });
       const langs = Object.keys(counts).sort((a, b) => counts[b] - counts[a]).slice(0, 3);
       if (langs.length >= 2) kids = langs.map((l) => ({ c: sl.c, t: sl.t, l }));
     }
@@ -1068,8 +1089,8 @@ function cartSummaryOf(doc) {
   const t = (doc.body ? doc.body.textContent : '').replace(/\s+/g, ' ');
   const last = (re) => { let m, v = null; re.lastIndex = 0; while ((m = re.exec(t))) v = parseEuro(m[m.length - 1]); return v; };
   const trust = last(/Trustee Service\s*([\d.,]+)\s*€/g);
-  const total = last(/(?:Total|Totaal|Gesamt\w*|Summe|Razem|Suma)\s*([\d.,]+)\s*€/g);
-  return isFinite(total) && total > 0 ? { total, trust: isFinite(trust) ? trust : 0, date: Date.now() } : null;
+  const total = last(/(?:Total|Totale|Totaal|Gesamt\w*|Summe|Razem|Suma)\s*([\d.,]+)\s*€/g);
+  return isFinite(total) && total > 0 ? { total, trust: trust != null && isFinite(trust) ? trust : 0, date: Date.now() } : null;
 }
 // port réel de chaque vendeur dans ton panier : <section class="shipment-block" data-ship-cost data-article-count data-item-value>,
 // envoi choisi (.shipmentDisplay) et envois proposés (select idShippingMethod, « Tracked Parcel (16,04 €) »)
@@ -1228,17 +1249,22 @@ async function emptyCartButton() {
 // pre = true : avant « Tout ajouter » -> le panier doit devenir exactement le meilleur panier : on ne garde que les offres
 // prévues (vendeur + carte), tout le reste de ce jeu est retiré (les offres prévues manquantes sont ajoutées juste après)
 let cartPreNote = '';
-async function cleanCart(pre = false, auto = false) { // auto : déjà confirmé (mise à jour du panier après le port réel)
+async function cleanCart(pre = false, auto = false, real = null) { // auto : déjà confirmé (mise à jour du panier après le port réel)
+  // real : ce qui a VRAIMENT été ajouté (une offre partie a pu être remplacée par une autre) ; sinon le meilleur panier prévu
   if (job.active) return banner(T('Un scan ou un ajout est déjà en cours, attends la fin.'));
   if (!lastResult || !lastResult.r.orders.length) return;
-  const plan = new Map(), paths = new Set();
+  const plan = new Map(), paths = new Set(), wants = new Map(), planPrice = new Map();
   let lang = 'fr', game = 'Riftbound';
   for (const o of lastResult.r.orders) for (const { line, opt } of o.lines) {
-    const k = cartKey(o.seller, line.url), p = k.split('|')[1];
-    plan.set(k, (plan.get(k) || 0) + opt.picked.reduce((t, x) => t + (x.take || 0), 0));
+    const k = cartKey(o.seller, line.url), p = k.split('|')[1], n = opt.picked.reduce((t, x) => t + (x.take || 0), 0);
+    if (!real) { plan.set(k, (plan.get(k) || 0) + n); planPrice.set(k, (planPrice.get(k) || []).concat(opt.picked.map((x) => x.price))); }
+    wants.set(p, (wants.get(p) || 0) + n);
     paths.add(p);
     [, lang, game] = new URL(ORIGIN + line.url).pathname.split('/');
   }
+  if (real) for (const x of real) { const k = cartKey(x.seller, x.url); plan.set(k, (plan.get(k) || 0) + x.take); planPrice.set(k, (planPrice.get(k) || []).concat(x.price)); }
+  // à garder d'abord chez un même vendeur : la ligne au prix prévu
+  const planned = (r) => ((planPrice.get(cartKey(r.seller, r.href)) || []).some((p) => Math.abs(p - r.price) < 0.005) ? 0 : 1);
   const cartUrl = `${ORIGIN}/${lang}/${game}/ShoppingCart`;
   Object.assign(job, { active: true, queue: [], running: new Map(), done: 0, total: 0, failed: [], pausedUntil: 0, strikes: 0,
     challenge: null, loggedOut: false, t0: Date.now(), durations: [], nextReq: 0, gap: CART_GAP, workerTab: null, workerOpened: 0,
@@ -1264,11 +1290,13 @@ async function cleanCart(pre = false, auto = false) { // auto : déjà confirmé
     }
     return [...out.values()];
   });
+  // chaque ligne à retirer a son nombre d'exemplaires en trop (rm) : une ligne de 3 dont 1 seul sert garde 1 exemplaire
   const toRemoveStrict = (rows) => { // avant l'ajout : seules les offres prévues restent (jusqu'à la quantité prévue)
     const kept = new Map(), del = [];
-    for (const r of rows.filter((x) => (x.href || '').includes(`/${game}/`))) {
-      const k = cartKey(r.seller, r.href), n = plan.get(k) || 0, have = kept.get(k) || 0;
-      if (n && have < n) kept.set(k, have + r.qty); else del.push({ ...r, other: !paths.has(cartKey('', r.href).split('|')[1]) });
+    for (const r of rows.filter((x) => (x.href || '').includes(`/${game}/`)).sort((x, y) => planned(x) - planned(y))) {
+      const k = cartKey(r.seller, r.href), have = kept.get(k) || 0, ok = Math.min(r.qty, Math.max(0, (plan.get(k) || 0) - have));
+      kept.set(k, have + ok);
+      if (ok < r.qty) del.push({ ...r, rm: r.qty - ok, other: !paths.has(cartKey('', r.href).split('|')[1]) });
     }
     return del;
   };
@@ -1277,17 +1305,19 @@ async function cleanCart(pre = false, auto = false) { // auto : déjà confirmé
     // puis (s'il en manque) les moins chères déjà dans le panier, jusqu'au nombre voulu ; le reste est en trop
     const del = [];
     for (const p of paths) {
-      const mine = rows.filter((r) => cartKey('', r.href).split('|')[1] === p);
-      const want = [...plan.entries()].filter(([k]) => k.split('|')[1] === p).reduce((t, [, n]) => t + n, 0);
+      const mine = rows.filter((r) => cartKey('', r.href).split('|')[1] === p).sort((x, y) => planned(x) - planned(y)), want = wants.get(p) || 0;
       if (!want || !mine.length) continue;
-      const keep = new Set(), perKey = new Map();
+      const keep = new Map(), perKey = new Map(); // ligne -> exemplaires gardés
       let kept = 0;
       for (const r of mine) { // 1) les offres prévues
-        const k = cartKey(r.seller, r.href), n = plan.get(k) || 0, have = perKey.get(k) || 0;
-        if (have < n && kept < want) { keep.add(r); perKey.set(k, have + r.qty); kept += r.qty; }
+        const k = cartKey(r.seller, r.href), have = perKey.get(k) || 0, n = Math.min(r.qty, Math.max(0, (plan.get(k) || 0) - have), want - kept);
+        if (n > 0) { keep.set(r, n); perKey.set(k, have + n); kept += n; }
       }
-      for (const r of mine.filter((x) => !keep.has(x)).sort((x, y) => x.price - y.price)) if (kept < want) { keep.add(r); kept += r.qty; } // 2) les moins chères
-      mine.filter((r) => !keep.has(r)).forEach((r) => del.push(r));
+      for (const r of mine.slice().sort((x, y) => x.price - y.price)) { // 2) les moins chères
+        const n = Math.min(r.qty - (keep.get(r) || 0), want - kept);
+        if (n > 0) { keep.set(r, (keep.get(r) || 0) + n); kept += n; }
+      }
+      mine.forEach((r) => { const rm = r.qty - (keep.get(r) || 0); if (rm > 0) del.push({ ...r, rm }); });
     }
     return del;
   };
@@ -1299,12 +1329,12 @@ async function cleanCart(pre = false, auto = false) { // auto : déjà confirmé
     if (!rows.length) return end(pre ? '' : esc(T('Ton panier Cardmarket est vide (ou illisible) : rien à nettoyer.')));
     if (!del.length) return end(pre ? '' : '✔ ' + esc(T('Ton panier ne contient pas de doublon de tes cartes : rien à retirer.')));
     busy(false);
-    const lines = del.slice(0, 25).map((r) => `• ${r.seller} : ${r.name} ×${r.qty}${r.price ? ` (${euro(r.price)})` : ''}${r.other ? ' — ' + T('pas dans ta liste') : ''}`).join('\n') + (del.length > 25 ? `\n… +${del.length - 25}` : '');
+    const lines = del.slice(0, 25).map((r) => `• ${r.seller} : ${r.name} ×${r.rm}${r.price ? ` (${euro(r.price)})` : ''}${r.other ? ' — ' + T('pas dans ta liste') : ''}`).join('\n') + (del.length > 25 ? `\n… +${del.length - 25}` : '');
     if (!auto && !confirm((pre
       ? TF('Avant d\'ajouter : retirer {n} ligne(s) de ton panier Cardmarket qui ne sont pas dans ce meilleur panier ?\n(OK = retirer puis ajouter · Annuler = ajouter sans rien retirer)', { n: del.length })
       : TF('Retirer {n} ligne(s) de ton panier Cardmarket ? (doublons et cartes qui ne sont plus dans ce meilleur panier ; la bonne offre de chaque carte reste)', { n: del.length })) + '\n\n' + lines)) return end('');
     let removed = 0;
-    if (del.length > 1 && del.length >= rows.length) { // rien à garder : on vide tout le panier d'un coup (bouton « Vider le panier » de Cardmarket)
+    if (del.length > 1 && del.length >= rows.length && del.every((r) => r.rm >= r.qty)) { // rien à garder : on vide tout le panier d'un coup (bouton « Vider le panier » de Cardmarket)
       busy(true, T('Vidage de ton panier Cardmarket…'));
       if (await clickEmptyCart(cartUrl)) {
         logAction(`Panier Cardmarket vidé (${del.length} ligne(s)) avant l'ajout`);
@@ -1312,12 +1342,17 @@ async function cleanCart(pre = false, auto = false) { // auto : déjà confirmé
       }
       await workerGo(cartUrl); // bouton introuvable : ligne par ligne
     }
-    const clickDel = (id) => { // le vrai bouton 🗑 de la ligne (celle qui est visible si elle est en double), quantité entière
+    const clickDel = (id, rm) => { // le vrai bouton 🗑 de la ligne (celle qui est visible si elle est en double), avec la quantité à retirer
       window.confirm = () => true;
       const trs = [...document.querySelectorAll(`tr[data-article-id="${id}"]`)];
       const tr = trs.find((t) => t.offsetParent !== null) || trs[0];
       const sel = tr && tr.querySelector('select[name^="amount-"]');
-      if (sel && sel.options.length) sel.value = sel.options[sel.options.length - 1].value; // toute la quantité de la ligne
+      const qty = tr ? +tr.getAttribute('data-amount') || 1 : 1;
+      if (sel && sel.options.length) {
+        const o = rm < qty ? [...sel.options].find((x) => +x.value === rm) : sel.options[sel.options.length - 1]; // une partie, ou toute la ligne
+        if (!o) return false;
+        sel.value = o.value;
+      } else if (rm < qty) return false; // pas de choix de quantité : ne pas tout retirer
       const btn = tr && tr.querySelector('form button[type="submit"], .fonticon-delete');
       if (!btn) return false;
       (btn.closest('button') || btn).click();
@@ -1325,13 +1360,13 @@ async function cleanCart(pre = false, auto = false) { // auto : déjà confirmé
     };
     const removeRows = async (list) => { for (const [i, r] of list.entries()) {
       if (!job.active) break;
-      busy(true, TF('Retrait {a} / {b} : {c}', { a: i + 1, b: list.length, c: `${r.name} ×${r.qty} — ${r.seller}` }));
-      let clicked = await inWorker(clickDel, [r.id]).catch(() => false);
-      if (!clicked) { await workerGo(cartUrl); await sleep(800); clicked = await inWorker(clickDel, [r.id]).catch(() => false); } // page en train de changer : rechargée, 2e essai
+      busy(true, TF('Retrait {a} / {b} : {c}', { a: i + 1, b: list.length, c: `${r.name} ×${r.rm} — ${r.seller}` }));
+      let clicked = await inWorker(clickDel, [r.id, r.rm]).catch(() => false);
+      if (!clicked) { await workerGo(cartUrl); await sleep(800); clicked = await inWorker(clickDel, [r.id, r.rm]).catch(() => false); } // page en train de changer : rechargée, 2e essai
       if (!clicked) continue;
       // retrait en direct (sans rechargement) : on attend que la ligne disparaisse de la page, sinon on la recharge
       let gone = false;
-      for (let w = 0; w < 15 && !gone; w++) { await sleep(400); gone = await inWorker((id) => !document.querySelector(`tr[data-article-id="${id}"]`), [r.id]).catch(() => false); }
+      for (let w = 0; w < 15 && !gone; w++) { await sleep(400); gone = await inWorker((id, q) => { const t = document.querySelector(`tr[data-article-id="${id}"]`); return !t || (+t.getAttribute('data-amount') || 1) < q; }, [r.id, r.qty]).catch(() => false); }
       if (!gone) await workerGo(cartUrl);
       await sleep(600);
     } };
@@ -1397,16 +1432,19 @@ function cartAlternatives() {
     if (need <= 0) continue;
     const f = { ...f0, take: Math.min(need, want) };
     const it = list[f.id];
-    let best = null;
+    let best = null, freed = 0;
+    { const a = agg.get(f.seller); // la carte refusée ne part plus de chez ce vendeur : son port baisse (ou disparaît)
+      if (a) { const b = { ...a, n: Math.max(0, a.n - (+f.ship ? 0 : f.take)), value: Math.max(0, a.value - f.price * f.take) }; if (!b.n) { b.value = 0; b.fix = +f.ship ? 0 : b.fix; }
+        freed = cost(f.seller, a.n, a.value, a.tracked, a.fix) - cost(f.seller, b.n, b.value, b.tracked, b.fix); agg.set(f.seller, b); } }
     if (it) for (const o of filteredOffers(it).filter((o) => o.aid && !bad.has(String(o.aid)) && (o.qty || 1) >= f.take).sort((x, y) => x.price - y.price).slice(0, 60)) {
       country[o.seller] = country[o.seller] || o.country;
-      const a = agg.get(o.seller) || { n: 0, value: 0, tracked: !!settings.alwaysTracked, fix: 0 };
+      const a = agg.get(o.seller) || { n: 0, value: 0, tracked: !!o.tracked, fix: 0 };
       const add = o.price * f.take, sf = +o.ship || 0;
       const c = add + cost(o.seller, a.n + (sf ? 0 : f.take), a.value + add, a.tracked, Math.max(a.fix, sf)) - cost(o.seller, a.n, a.value, a.tracked, a.fix);
       if (!best || c < best.c - 1e-9) best = { o, c, add };
     }
-    if (best) { const a = agg.get(best.o.seller) || { n: 0, value: 0, tracked: !!settings.alwaysTracked, fix: 0 }, sf = +best.o.ship || 0; agg.set(best.o.seller, { ...a, n: a.n + (sf ? 0 : f.take), value: a.value + best.add, fix: Math.max(a.fix, sf) }); }
-    out.push({ f, alt: best ? best.o : null, extra: best ? Math.round((best.c - f.price * f.take) * 100) / 100 : null });
+    if (best) { const a = agg.get(best.o.seller) || { n: 0, value: 0, tracked: !!best.o.tracked, fix: 0 }, sf = +best.o.ship || 0; agg.set(best.o.seller, { ...a, n: a.n + (sf ? 0 : f.take), value: a.value + best.add, fix: Math.max(a.fix, sf) }); }
+    out.push({ f, alt: best ? best.o : null, extra: best ? Math.round((best.c - f.price * f.take - freed) * 100) / 100 : null });
   }
   const ok = out.filter((x) => x.alt);
   return { list: out, extra: ok.reduce((t, x) => t + x.extra, 0), n: ok.reduce((t, x) => t + x.f.take, 0) };
@@ -1460,12 +1498,12 @@ async function addToCart(orders, preset, mode) {
   const blockedSellers = new Set(); // vendeurs qui limitent le nombre de copies par commande (déjà atteint)
   const sellerLimit = (m) => /vendeur vend|seller sells|verkäufer|vendedor vende|venditore vende|copies que|copies this/i.test(m || '');
   const replaced = []; // { name, from, to, extra }
-  const country = {};
-  for (const id of Object.keys(scans)) for (const o of scans[id].offers || []) if (o.country && !country[o.seller]) country[o.seller] = o.country;
+  const country = {}, onlyTracked = new Set(); // vendeurs qui n'envoient qu'en suivi : leur vrai port compte aussi pour les remplacements
+  for (const id of Object.keys(scans)) for (const o of scans[id].offers || []) { if (o.country && !country[o.seller]) country[o.seller] = o.country; if (o.tracked) onlyTracked.add(o.seller); }
   const plan = new Map(); // ce qui partira chez chaque vendeur (pour calculer le port en plus d'une offre de remplacement)
   const planAdd = (seller, n, value, ship) => planAddTo(plan, seller, n, value, ship);
   items.forEach((it) => planAdd(it.seller, it.take, it.take * it.price, it.ship));
-  const sendCost = (seller, n, value, fix) => orderSend(seller, n, value, fix, country[seller], !!settings.alwaysTracked);
+  const sendCost = (seller, n, value, fix) => orderSend(seller, n, value, fix, country[seller], onlyTracked.has(seller) || !!shipSeenOf(seller));
   const tryAdd = async (it) => { // une demande d'ajout ; renvoie '' si c'est bon, sinon la raison du refus
     const [, lang, g] = new URL(ORIGIN + it.url).pathname.split('/');
     for (let tries = 0; ; tries++) {
@@ -1494,15 +1532,27 @@ async function addToCart(orders, preset, mode) {
       scans[id].offers = (scans[id].offers || []).filter((o) => keys.has(artKey(o)) || o.price > top).concat(fresh.filter((o) => !(scans[id].offers || []).some((x) => artKey(x) === artKey(o))));
       chrome.storage.local.set({ ['scan_' + id]: scans[id] }).catch(() => {});
     }
-    fresh.forEach((o) => { if (o.country && !country[o.seller]) country[o.seller] = o.country; });
+    fresh.forEach((o) => { if (o.country && !country[o.seller]) country[o.seller] = o.country; if (o.tracked) onlyTracked.add(o.seller); });
     return fresh;
+  };
+  // offre partie : retirée partout (scan, Shopping Wizard, stocks vérifiés, autre langue), sinon le prochain calcul la reprendrait
+  const dropOffer = (x) => {
+    const s = scans[x.id];
+    if (!s) return;
+    const alive = (o) => !(o.aid ? String(o.aid) === String(x.aid) : o.seller === x.seller && Math.abs(o.price - x.price) < 0.005);
+    for (const part of [s, s.wiz, s.stock, ...Object.values(s.extra || {})]) if (part && Array.isArray(part.offers)) part.offers = part.offers.filter(alive);
+    chrome.storage.local.set({ ['scan_' + x.id]: s }).catch(() => {});
   };
   // remplace une offre refusée : jusqu'à 3 essais, les offres fraîches d'abord, puis celles du scan
   const replace = async (it, why) => {
     dead.add(String(it.aid));
+    const sendOf = (x) => { const a = plan.get(x); return a ? sendCost(x, a.n, a.value, planFix(a)) : 0; };
+    let freed = sendOf(it.seller); // port économisé chez le vendeur de l'offre partie : compte dans l'écart affiché
     planAdd(it.seller, -it.take, -it.take * it.price, it.ship);
+    freed -= sendOf(it.seller);
     if (sellerLimit(why)) blockedSellers.add(it.seller); // « montant maximum de copies que ce vendeur vend à la fois » : ce vendeur est exclu
     else if (/maximum|limite|limit/i.test(why)) return null; // (« valeur maximum » : souvent déjà dans ton panier — vérifié à la fin)
+    else dropOffer(it);
     let freshKeys = null;
     for (let k = 0; k < 3 && job.active; k++) {
       job.running.set(it.aid, { t0: Date.now(), rows: 0, label: TF('🔁 Offre partie, recherche d\'une autre : {c}', { c: it.name }) });
@@ -1520,7 +1570,7 @@ async function addToCart(orders, preset, mode) {
       const err = await tryAdd(alt);
       if (!err) {
         planAdd(alt.seller, alt.take, alt.take * alt.price, alt.ship);
-        const extra = Math.round((best.c - it.take * it.price) * 100) / 100;
+        const extra = Math.round((best.c - it.take * it.price - freed) * 100) / 100;
         replaced.push({ name: it.name, from: it.seller, to: alt.seller, extra, item: alt });
         logAction(`Remplacée tout de suite : ${it.name} — ${it.seller} → ${alt.seller} (${euro(alt.price)}, écart ${extra >= 0 ? '+' : ''}${euro(extra)})`);
         return alt;
@@ -1528,11 +1578,13 @@ async function addToCart(orders, preset, mode) {
       dead.add(String(alt.aid));
       if (sellerLimit(err)) blockedSellers.add(alt.seller);
       else if (/maximum|limite|limit/i.test(err)) return null;
+      else dropOffer(alt);
     }
     return null;
   };
   const okItems = []; // articles bien ajoutés (avec leur offre finale)
   let already = [];
+  const kept = []; // articles (ou partie) déjà dans ton panier, comptés pour le nettoyage
   const [, cartLang] = new URL(ORIGIN + items[0].url).pathname.split('/');
   try { // déjà dans ton panier (même vendeur, même carte) : on ne l'ajoute pas une 2e fois
     const idx0 = await cartIndex(cartLang, game);
@@ -1541,8 +1593,8 @@ async function addToCart(orders, preset, mode) {
       const next = [];
       for (const it of items) {
         const k = cartKey(it.seller, it.url), have = left.get(k) || 0;
-        if (have >= it.take) { already.push(it); left.set(k, have - it.take); }
-        else if (have > 0) { next.push({ ...it, take: it.take - have }); left.set(k, 0); } // il en manque : on ajoute seulement la différence
+        if (have >= it.take) { already.push(it); kept.push(it); left.set(k, have - it.take); }
+        else if (have > 0) { next.push({ ...it, take: it.take - have }); kept.push({ ...it, take: have }); left.set(k, 0); } // il en manque : on ajoute seulement la différence
         else next.push(it);
       }
       if (already.length || next.length !== items.length || next.some((x, i) => x.take !== items[i]?.take)) {
@@ -1619,16 +1671,20 @@ async function addToCart(orders, preset, mode) {
   if (job.workerTab != null) { chrome.tabs.remove(job.workerTab).catch(() => {}); job.workerTab = null; }
   const ok = job.done - job.failed.length;
   const jobFailed = job.failed.slice(), jobStop = job.stopReason, jobDone = job.done, jobTotal = job.total; // (le nettoyage ci-dessous réutilise job)
-  const willResync = (full || (mode === 'resync' && resyncDepth < RESYNC_MAX)) && !stopped && shipGaps.some((g) => g.learned);
+  // écart dû aux offres parties entre-temps et remplacées : le panier réel, c'est le total prévu + cet écart
+  const swapGap = Math.round(replaced.reduce((t, x) => t + x.extra, 0) * 100) / 100;
+  const willResync = (full || (mode === 'resync' && resyncDepth < RESYNC_MAX)) && !stopped && (shipGaps.some((g) => g.learned) || (mode === 'resync' && swapGap > 0.01));
   if (mode === 'resync' && !stopped && lastResult) { // les nouvelles offres sont dans le panier : on retire celles qui ne servent plus
-    cartPreNote = ''; await cleanCart(false, true).catch(() => {}); // (il relit aussi le total du panier après les retraits)
+    cartPreNote = ''; await cleanCart(false, true, kept.concat(okItems)).catch(() => {}); // (il relit aussi le total du panier après les retraits)
   }
   logAction(`Ajout au panier ${stopped ? 'arrêté' : 'terminé'} : ${ok}/${jobTotal} article(s)` + (jobFailed.length ? ` · pas ajoutés : ${jobFailed.slice(0, 10).join(', ')}` : '') + (jobStop ? ` · ${jobStop}` : ''), jobFailed.length || jobStop ? 'erreur' : 'info');
   $('progTitle').textContent = stopped ? 'Ajout arrêté' : 'Ajout au panier terminé';
   $('progCount').textContent = `${jobDone}/${jobTotal}`;
   $('progText').textContent = `✔ ${ok} article${ok > 1 ? 's' : ''} ajouté${ok > 1 ? 's' : ''}` + (jobFailed.length ? ` · ${jobFailed.length} échec(s)` : '');
   $('progEta').textContent = ''; $('progList').innerHTML = ''; $('stopBtn').hidden = true; $('barFill').style.width = '100%';
-  bannerHtml(lastAddBanner = (mode === 'resync' && resyncInfo ? `<b>↻ ${esc(TF('Panier mis à jour avec le vrai port : {n} au lieu de {o} (−{d}).', { n: euro(resyncInfo.to), o: euro(resyncInfo.from), d: euro(resyncInfo.from - resyncInfo.to) }))}</b><br>` : '') + `<b>🛒 ${ok} article${ok > 1 ? 's' : ''} ajouté${ok > 1 ? 's' : ''} à ton panier ${CM_LINK}.</b> ` +
+  bannerHtml(lastAddBanner = (mode === 'resync' && resyncInfo ? `<b>↻ ${esc(resyncInfo.to + swapGap < resyncInfo.from - 0.01
+      ? TF('Panier mis à jour avec le vrai port : {n} au lieu de {o} (−{d}).', { n: euro(resyncInfo.to + swapGap), o: euro(resyncInfo.from), d: euro(resyncInfo.from - resyncInfo.to - swapGap) })
+      : TF('Une offre est partie pendant la mise à jour : ton panier est à {n}, je cherche mieux…', { n: euro(resyncInfo.to + swapGap) }))}</b><br>` : '') + `<b>🛒 ${ok} article${ok > 1 ? 's' : ''} ajouté${ok > 1 ? 's' : ''} à ton panier ${CM_LINK}.</b> ` +
     (cartPreNote ? `<br>${cartPreNote.replace(/ <a href=[\s\S]*$/, '')} ` : '') +
     (already.length ? `<br>✔ ${esc(TF('{n} article(s) déjà dans ton panier : pas ajoutés une 2e fois.', { n: already.length }))} ` : '') +
     (replaced.length ? `<br>🔁 ${esc(TF('{n} offre(s) partie(s) remplacée(s) tout de suite (écart {d}) :', { n: replaced.length, d: (replaced.reduce((t, x) => t + x.extra, 0) >= 0 ? '+' : '−') + euro(Math.abs(replaced.reduce((t, x) => t + x.extra, 0))) }))} ${esc(replaced.slice(0, 6).map((x) => `${x.name} (${x.from} → ${x.to})`).join(', ') + (replaced.length > 6 ? ` +${replaced.length - 6}` : ''))} ` : '') +
@@ -1642,7 +1698,7 @@ async function addToCart(orders, preset, mode) {
   if (lastResult) renderBest(); // affiche la liste « Pas ajoutés au panier » à droite
   // vendeurs « suivi seulement » découverts pendant « Tout ajouter » (ou pendant une mise à jour) : recalcul tout de suite,
   // puis mise à jour du panier dès qu'il y a moins cher (autant de fois que nécessaire, 5 max par sécurité)
-  if (willResync) cartResync(baseTotal, shipGaps).catch((e) => logAction('Mise à jour du panier impossible : ' + e.message, 'erreur'));
+  if (willResync) cartResync(baseTotal + swapGap, shipGaps).catch((e) => logAction('Mise à jour du panier impossible : ' + e.message, 'erreur'));
 }
 // Port réel plus cher que prévu (vendeurs « suivi seulement ») : nouveau meilleur panier avec le vrai port. S'il est moins cher
 // que ton panier actuel au vrai port, sans rien demander : ajout des nouvelles offres, retrait de celles qui ne servent plus, récap.
@@ -2073,7 +2129,7 @@ async function checkSellerStocks() {
           const price = parseEuro(r.querySelector('.price-container')?.textContent || '');
           if (!isFinite(price)) continue;
           (found[it.id] = found[it.id] || []).push({ seller: S, aid: (r.id.match(/(\d+)/) || [])[1] || '', price, qty: parseInt(r.querySelector('.item-count')?.textContent, 10) || 1,
-            country: info.country, cond: r.querySelector('.article-condition .badge')?.textContent.trim() || '', lang: tips.find((t) => LANG_CODE[t] || EN_TO_FR[t]) || '',
+            country: info.country, cond: r.querySelector('.article-condition .badge')?.textContent.trim() || '', lang: CMParse.langFr(tips.find((t) => CMParse.langFr(t))),
             extra: tips.filter((t) => /^(Foil|Signed|Signé|Altered|Altéré)$/i.test(t)).join(', '), rating: info.rating, sales: info.sales || 0, tracked: info.tracked || 0, restricted: 0, stock: 1, ...(info.pro ? { pro: 1 } : {}) });
           got.add(it.id);
         }
@@ -2185,7 +2241,7 @@ async function importWizardOffers(rd) {
     const sellerTips = [...card.querySelectorAll('.seller-name [aria-label], .seller-name [data-bs-original-title], .seller-name [title]')].map((e) => e.getAttribute('aria-label') || e.getAttribute('data-bs-original-title') || e.getAttribute('title') || '');
     const country = countryFromTips(sellerTips) || countryFromTips(tips) || sellerCountryOf(seller);
     const rating = ((card.querySelector('[class*="fonticon-seller-rating-"]')?.className || '').match(/fonticon-seller-rating-([a-z-]+)/) || [])[1] || '';
-    const tracked = tips.some((t) => /suivi est obligatoire|tracked shipping is (required|mandatory)|versand.*pflicht|seguimiento.*obligatori|tracciat.*obbligator/i.test(t)) ? 1 : 0;
+    const tracked = tips.some((t) => /suivi est obligatoire|tracked shipping is (required|mandatory)|versand.*pflicht|seguimiento.*obligatori|tracciat.*obbligator/i.test(t)) || card.querySelector('.untracked') ? 1 : 0;
     const trs = card.querySelectorAll('table tbody tr');
     const orderShip = parseEuro([...card.querySelectorAll('dl dd')][2]?.textContent || ''); // port de cette commande (calculé par Cardmarket)
     for (const tr of trs) {
@@ -2194,7 +2250,7 @@ async function importWizardOffers(rd) {
       const id = pid && byProduct[pid];
       if (!id || !scans[id]) continue;
       const rowTips = [...tr.querySelectorAll('[aria-label], [data-bs-original-title]')].map((e) => e.getAttribute('aria-label') || e.getAttribute('data-bs-original-title') || '');
-      const lang = rowTips.find((t) => LANG_CODE[t] || EN_TO_FR[t]) || '';
+      const lang = CMParse.langFr(rowTips.find((t) => CMParse.langFr(t)));
       const extra = rowTips.filter((t) => /^(Foil|Signed|Signé|Altered|Altéré|Playset)$/i.test(t)).join(', ');
       const price = parseEuro(td[td.length - 1]?.textContent || '');
       if (!isFinite(price)) continue;
@@ -2697,7 +2753,7 @@ function compute(force) {
   const mustSets = {};
   for (const sd of [seed, prevSeed]) if (sd) for (const [id, ss] of Object.entries(sd)) (mustSets[id] = mustSets[id] || []).push(ss);
   const prevTotal = lastResult ? lastResult.r.total : Infinity, prevR = lastResult ? lastResult.r : null;
-  lastResult = lines.length ? { r: Optimizer.optimize(lines, { ...settings, shipTableFor, customsFor, deep: true, searchMs: 12000, seeds: [Object.keys(seed).length ? seed : null, prevSeed], mustSets }), lines, date: Date.now(), sig } : null;
+  lastResult = lines.length ? { r: Optimizer.optimize(lines, { ...settings, shipTableFor, customsFor, deep: true, searchMs: 8000, seeds: [Object.keys(seed).length ? seed : null, prevSeed], mustSets }), lines, date: Date.now(), sig } : null;
   // contrôle automatique du résultat : s'il trouve un problème, on le dit (encadré « ⚠ Bug ») au lieu de laisser passer
   if (lastResult) {
     let bad = [];
@@ -3411,6 +3467,17 @@ $('exportBtn').addEventListener('click', async () => {
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   banner(TF('Sauvegarde exportée : {n} carte(s), catégories et réglages (sans les scans).', { n: Object.keys(d.cmList || {}).length }));
 });
+// ---------- 🪶 Mode léger (petits PC) : seulement l'affichage, rien dans la recherche ni le calcul ----------
+// Gardé sur cet ordinateur (localStorage), donc pas dans l'export : un autre PC peut être plus puissant.
+const paintLite = () => $('liteBtn').setAttribute('aria-pressed', String(!!document.documentElement.dataset.lite));
+$('liteBtn').addEventListener('click', () => {
+  const root = document.documentElement, on = !root.dataset.lite;
+  if (on) root.dataset.lite = '1'; else delete root.dataset.lite;
+  try { localStorage.setItem('tcgph-lite', on ? '1' : '0'); } catch {}
+  window.TPH_XMAS?.refresh();
+  paintLite();
+});
+paintLite();
 $('importBtn').addEventListener('click', () => { if (job.active) return banner('Un scan ou un ajout est en cours, attends la fin.'); $('importFile').value = ''; $('importFile').click(); });
 $('importFile').addEventListener('change', async (e) => {
   const f = e.target.files[0]; if (!f) return;
@@ -3519,6 +3586,12 @@ const WN_13 = [
 ];
 // Historique complet : toutes les nouveautés, version par version (la plus récente en haut)
 const CHANGELOG = [
+  ['1.54', [
+    ["🏆 Meilleur panier moins cher, plus vite", "Nouveau calcul : chaque exemplaire peut partir chez n'importe quel vendeur, et des milliers de répartitions en plus sont essayées. Sur un vrai deck de 21 cartes : 76,03 € au lieu de 88,27 €, en 3 secondes au lieu de 12. Le scan Long saute aussi les pages qui ne peuvent plus servir."],
+    ["🛒 Mise à jour du panier plus juste", "Quand une ligne du panier a trop d'exemplaires, seul le surplus est retiré. Si une offre part pendant l'ajout, sa remplaçante tient compte des vendeurs qui n'envoient qu'en suivi, elle n'est plus retirée par erreur, et l'écart de prix affiché compte tout le port."],
+    ["🌍 Cardmarket en allemand, espagnol ou italien", "La langue des cartes et les vendeurs « envoi suivi obligatoire » sont maintenant bien lus sur ces versions du site."],
+    ["🪶 Mode léger", "Nouveau bouton à côté d'Exporter, pour les petits PC sans bonne carte graphique : décor simple, sans animation ni flou. La recherche et le calcul ne changent pas."],
+  ]],
   ['1.53', [
     ['🧹 Retraits du panier plus sûrs', "Une ligne qui ne partait pas du premier coup (ex. 3× la même carte chez un vendeur) est réessayée jusqu'à 2 fois. Le total du panier Cardmarket affiché à la fin est relu après les retraits, et l'ancien écart « avant les remplacements » ne reste plus quand le panier est refait en entier."],
   ]],
