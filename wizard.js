@@ -52,7 +52,7 @@
   add(summary, T('Trustee Service en lettre suivie'), euro(res.tTrust), '', true);
   const tot = add(summary, T('Total en lettre suivie (Trustee compris)'), euro(res.tTotal + res.tTrust), 'tcgph-tracked', true);
   // valeurs brutes (sans Trustee) relues par la comparaison de l'extension, qui ajoute le Trustee elle-même
-  Object.assign(tot.dataset, { total: res.tTotal, ship: res.tShip, wizTotal: res.total, orders: res.orders.length, trust: res.trust, tTrust: res.tTrust });
+  Object.assign(tot.dataset, { total: res.tTotal, ship: res.tShip, wizTotal: res.total, orders: res.orders.length, trust: res.trust, tTrust: res.tTrust, by: JSON.stringify(res.by) });
   // dans chaque commande : rien de plus en hauteur (Cardmarket place les cartes des vendeurs à des positions fixes,
   // une ligne de plus cache la liste des cartes) -> juste un petit 🔒 à côté du Total, le détail au survol
   for (const o of res.orders) {

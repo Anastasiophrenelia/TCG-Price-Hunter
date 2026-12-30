@@ -104,11 +104,13 @@
       const sh0 = methodOf(n, value, ship, table, must);
       const shT = tShip - ship > 0.005 ? { ...O.shipping(n, value, true, { ...O.DEFAULTS, alwaysTracked: false }, table && table.length ? table : null), cost: tShip } : { ...sh0, tracked: true };
       const trust = O.trustee ? O.trustee(value, sh0) : 0, tTrust = O.trustee ? O.trustee(value, shT) : 0;
-      orders.push({ card, cid, n, value, ship, tShip: Math.round(tShip * 100) / 100, trust, tTrust });
+      const top = rows.reduce((m, tr) => { const td = tr.querySelectorAll('td'), p = num((td[td.length - 1] || {}).textContent); return p > m ? p : m; }, 0); // carte la plus chère de la commande
+      orders.push({ top, card, cid, n, value, ship, tShip: Math.round(tShip * 100) / 100, trust, tTrust });
     }
     const sum = (f) => Math.round(orders.reduce((a, o) => a + f(o), 0) * 100) / 100;
     return { orders, value: sum((o) => o.value), ship: sum((o) => o.ship), total: sum((o) => o.value + o.ship), tShip: sum((o) => o.tShip), tTotal: sum((o) => o.value + o.tShip),
-      trust: sum((o) => o.trust), tTrust: sum((o) => o.tTrust) };
+      trust: sum((o) => o.trust), tTrust: sum((o) => o.tTrust),
+      by: orders.map((o) => [o.top, Math.round((o.tShip - o.ship) * 100) / 100, Math.round((o.tTrust - o.trust) * 100) / 100]) };
   }
 
   const idOf = (t) => BY_KEY[key(t)] || 0; // nom d'un pays dans n'importe quelle langue du site -> id Cardmarket

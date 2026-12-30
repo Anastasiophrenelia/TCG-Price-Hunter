@@ -565,6 +565,42 @@ chrome.storage.local.get('sellerShipSeen').then((o) => {
 }).catch(() => {});
 const shipSeenOf = (seller) => { const e = shipSeen[String(seller || '').toLowerCase()]; return e && e.to === settings.myCountry && Date.now() - (+e.at || 0) < SHIP_SEEN_DAYS * 864e5 ? e : null; };
 const saveShipSeen = () => chrome.storage.local.set({ sellerShipSeen: shipSeen }).catch(() => {});
+// ⚖ poids réel lu dans ton panier Cardmarket. Barème officiel : 4 cartes = lettre de 20 g, 17 = 50 g, 40 = 100 g. Mais certaines
+// cartes comptent plus lourd (vu en vrai le 27/12/2026 : 4 cartes dont « Oiseau irridescent » = lettre de 100 g, 3,60 € au lieu de
+// 1,82 €), et rien ne l'indique sur les offres. Chaque panier lu donne des observations : { at, seller, n, exp (poids attendu),
+// cls (poids demandé par Cardmarket), items: [[adresse de la carte, quantité, nom]] }. On en déduit le poids des cartes lourdes.
+const WEIGHT_DAYS = 90, WEIGHT_MAX = 150;
+const WEIGHT_SEED = /\/Radiance-Promos\/Iridescent-Avian(-V\d[^/]*)?$/i;
+let weightObs = [], weightCache = null;
+chrome.storage.local.get('cartWeights').then((o) => { weightObs = ((o && o.cartWeights) || []).filter((x) => x && Array.isArray(x.items) && Date.now() - x.at < WEIGHT_DAYS * 864e5); weightCache = null; }).catch(() => {});
+const weightCap = (g) => (g <= 20 ? 4 : g <= 50 ? 17 : g <= 100 ? 40 : 0);
+// Poids de chaque carte d'après les observations. Une commande plus lourde que prévu contient au moins une carte lourde : si plusieurs
+// commandes inexpliquées ont une carte en commun, c'est elle ; sinon l'excédent est partagé entre ses cartes. On donne toujours le
+// plus petit poids qui explique ce que Cardmarket a demandé. Une carte vue dans une lettre pleine au poids normal n'est pas lourde.
+function heavyCards() {
+  if (weightCache) return weightCache;
+  const heavy = new Map(), light = new Map(), bad = []; // heavy : carte -> { w, name } ; light : carte -> date de la dernière preuve
+  for (const o of weightObs) {
+    if (o.cls > o.exp) { if (weightCap(o.exp)) bad.push(o); continue; }
+    if (weightCap(o.cls) && o.n >= weightCap(o.cls)) for (const [k] of o.items) light.set(k, Math.max(o.at, light.get(k) || 0));
+  }
+  const w = (k) => (heavy.has(k) ? heavy.get(k).w : 1), units = (o) => o.items.reduce((t, [k, q]) => t + q * w(k), 0);
+  // 1er passage : jamais une carte innocentée ; 2e : une commande toujours inexpliquée est plus récente que ses preuves, elle a raison
+  for (let pass = 0, g = 0; pass < 2 && g < 400; g++) {
+    const left = bad.filter((o) => units(o) <= weightCap(o.exp) + 1e-6), score = new Map();
+    const can = (o, k) => !light.has(k) || (pass && light.get(k) < o.at);
+    for (const o of left) for (const [k] of o.items) if (can(o, k)) score.set(k, (score.get(k) || 0) + 1);
+    if (!score.size) { pass++; continue; }
+    const max = Math.max(...score.values()), o = left.find((x) => x.items.some(([k]) => can(x, k) && score.get(k) === max));
+    const who = o.items.filter(([k]) => can(o, k) && score.get(k) === max), n = who.reduce((t, x) => t + x[1], 0);
+    const more = Math.ceil((weightCap(o.exp) + 0.25 - units(o)) / n * 64) / 64; // en 64es : les additions restent exactes
+    for (const [k, , name] of who) heavy.set(k, { w: w(k) + more, name: name || k.split('/').pop() });
+  }
+  return (weightCache = { heavy, light });
+}
+// poids d'une carte (0 : normale)
+const isHeavy = (url) => { const k = cartKey('', url).split('|')[1], x = heavyCards(); return x.heavy.has(k) ? x.heavy.get(k).w : WEIGHT_SEED.test(k) && !x.light.has(k) ? 1.25 : 0; };
+const heavySig = () => [...heavyCards().heavy].map(([k, x]) => k + x.w.toFixed(2)).sort().join(',') + '/' + [...heavyCards().light.keys()].filter((k) => WEIGHT_SEED.test(k)).length;
 const isShinyId = (id) => !!(id && (SHINY[id] === 1 || Object.values(list || {}).some((x) => x && x.shiny && String(x.idProduct || x.id) === String(id))));
 const shinyKnown = (id) => !!id && Object.prototype.hasOwnProperty.call(SHINY, id);
 
@@ -788,7 +824,7 @@ function aloneCutoff(it, offers) {
     if (!(o.price > 0) || !okOffer(it, o, langs)) continue;
     const table = shipTableFor(o.country);
     if (!table) continue;
-    const sh = Optimizer.shipping(1, o.price, !!o.tracked, S, table, o.ship);
+    const sh = Optimizer.shipping(Optimizer.unitCode(o.price, isHeavy(it.url), S, +o.ship > 0), o.price, !!o.tracked, S, table, o.ship);
     const c = o.price + sh.cost + Optimizer.customs(o.price, sh.cost, customsFor(o.country)) + Optimizer.trustee(o.price, sh, !!o.pro);
     if (!(best.get(o.seller) <= c)) best.set(o.seller, c);
   }
@@ -1113,16 +1149,51 @@ function cartShipOf(doc) {
     const disp = sec.querySelector('.shipmentDisplay');
     const method = disp ? nameIn([...disp.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' ')) : '';
     out.set(seller.toLowerCase(), { seller, ship, n: +sec.getAttribute('data-article-count') || 0, value: parseFloat(sec.getAttribute('data-item-value')) || 0,
+      items: [...new Map([...sec.querySelectorAll('tr[data-article-id]')].map((tr) => [tr.getAttribute('data-article-id'), tr])).values()].map((tr) => { // (lignes en double : vue ordinateur / mobile)
+        const l = tr.querySelector('a[href*="/Products/"]'); return l && [cartKey('', l.getAttribute('href')).split('|')[1], +tr.getAttribute('data-amount') || 1, tr.getAttribute('data-name') || l.textContent.trim()]; }).filter(Boolean),
       opts, method, trackedSel: !!sec.querySelector('.shipping-method .text-success .fonticon-check-circle') });
   }
   return out;
+}
+// Compare le poids demandé par Cardmarket (l'envoi proposé le plus léger, retrouvé par son prix dans les tarifs officiels) au poids
+// attendu pour ce nombre de cartes, et garde l'observation. Renvoie les vendeurs dont la commande est plus lourde que prévu.
+function learnCartWeight(cs) {
+  const over = new Set();
+  let ch = false;
+  for (const [k, c] of cs || []) {
+    const table = shipTableFor(sellerCountryOf(c.seller));
+    if (!Array.isArray(table) || !c.items.length || c.items.some(([u]) => !/\/Products\/Singles\//.test(u)) || c.items.reduce((t, x) => t + x[1], 0) !== c.n) continue; // produits scellés ou page illisible
+    const real = table.filter((m) => !m.virtual && c.value <= m.maxValue), prices = (c.opts.length ? c.opts : [{ price: c.ship }]).map((o) => o.price);
+    let seen = real.filter((m) => prices.some((p) => Math.abs(p - m.price) < 0.006));
+    if (!seen.length) continue;
+    const tracked = seen.every((m) => m.tracked); // on compare entre envois du même genre
+    seen = seen.filter((m) => !!m.tracked === tracked);
+    // le moins cher de chaque côté : une recommandée 50 g à 9 € ne dit rien si la suivie 100 g est à 4 €
+    const min = (l) => l.reduce((a, m) => (m.price < a.price - 0.001 || (m.price < a.price + 0.001 && m.maxWeight < a.maxWeight) ? m : a)).maxWeight, fit = real.filter((m) => !!m.tracked === tracked && m.maxWeight >= Optimizer.weightFor(c.n));
+    if (!fit.length) continue;
+    const cls = min(seen), exp = min(fit);
+    if (!weightCap(exp)) continue;
+    const sig = (o) => o.seller + '|' + o.items.map((x) => x[0] + 'x' + x[1]).sort().join(','), ob = { at: Date.now(), seller: k, n: c.n, exp, cls, items: c.items };
+    const old = weightObs.findIndex((o) => sig(o) === sig(ob));
+    if (cls > exp) over.add(k);
+    if (old >= 0 && weightObs[old].cls === cls) { weightObs[old].at = ob.at; continue; }
+    if (old >= 0) weightObs.splice(old, 1);
+    weightObs.push(ob); ch = true;
+  }
+  if (ch) {
+    weightObs = weightObs.slice(-WEIGHT_MAX); weightCache = null;
+    chrome.storage.local.set({ cartWeights: weightObs }).catch(() => {});
+    if (over.size) logAction('Commandes plus lourdes que prévu dans le panier : ' + [...over].slice(0, 8).join(', ') + ' · cartes comptées plus lourdes : ' + [...heavyCards().heavy.values()].slice(0, 10).map((x) => `${x.name} (${x.w.toFixed(2)})`).join(', '));
+  }
+  return over;
 }
 // Apprend du panier : vendeur qui ne propose QUE des envois suivis alors que le barème officiel (même nombre d'articles,
 // même valeur) donnait un envoi non suivi moins cher -> « suivi seulement ». Un envoi non suivi proposé -> on oublie.
 // Renvoie les vendeurs du meilleur panier dont le port du panier dépasse le port prévu (pour te prévenir).
 function learnCartShip(cs, orders) {
   if (!cs || !cs.size) return [];
-  const S = { ...Optimizer.DEFAULTS, ...settings, alwaysTracked: false };
+  const sig0 = heavySig(), over = learnCartWeight(cs), heavier = heavySig() !== sig0; // cartes plus lourdes découvertes à l'instant
+  const S = { ...Optimizer.DEFAULTS, ...settings, alwaysTracked: false, trackFrom: 0 };
   const pred = new Map((orders || []).map((o) => [String(o.seller).toLowerCase(), o]));
   let ch = false;
   for (const [k, c] of cs) {
@@ -1133,7 +1204,7 @@ function learnCartShip(cs, orders) {
     if (opts.some((o) => isTr(o.price) === false)) { if (shipSeen[k]) { delete shipSeen[k]; ch = true; } continue; }
     let only = false;
     if (table && c.n > 0) {
-      const free = Optimizer.shipping(c.n, c.value, false, S, table);
+      const free = Optimizer.shipping(c.items.length ? c.items.reduce((t, [u, q]) => t + q * (isHeavy(u) || 1), 0) : c.n, c.value, false, S, table);
       only = !free.tracked && free.cost < min - 0.005 && (opts.some((o) => isTr(o.price) === true) || (c.trackedSel && opts.length === 1));
     } else if (!table) {
       const p = pred.get(k);
@@ -1146,7 +1217,7 @@ function learnCartShip(cs, orders) {
   }
   if (ch) saveShipSeen();
   const gaps = [];
-  for (const [k, p] of pred) { const c = cs.get(k); if (c && c.ship > (+p.ship || 0) + 0.1) gaps.push({ seller: p.seller, was: +p.ship || 0, now: c.ship, learned: !!shipSeenOf(p.seller) && !p.tracked }); }
+  for (const [k, p] of pred) { const c = cs.get(k); if (c && c.ship > (+p.ship || 0) + 0.1) gaps.push({ seller: p.seller, was: +p.ship || 0, now: c.ship, learned: (!!shipSeenOf(p.seller) && !p.tracked) || (heavier && over.has(k)), heavy: over.has(k) }); }
   return gaps;
 }
 async function cartIndex(lang, game) {
@@ -1398,10 +1469,13 @@ async function cleanCart(pre = false, auto = false, real = null) { // auto : dé
 }
 // commande prévue chez un vendeur : cartes (n), valeur, ports affichés des produits scellés (fm : prix -> nombre d'articles)
 // (boosters, decks, boîtes… : Cardmarket affiche le port de l'offre, ce n'est pas une carte -> pas compté dans le poids)
-const planAddTo = (map, seller, n, value, ship) => {
+// unités d'un article (Optimizer.unitCode) : poids (plus pour une carte lourde), et « suivi voulu » selon le prix
+const unitsOf = (url, price, take, ship) => take * Optimizer.unitCode(price, isHeavy(url), settings, +ship > 0);
+const planAddTo = (map, seller, n, value, ship, u) => {
   const a = map.get(seller) || { n: 0, value: 0, fm: new Map() };
   const sg = n < 0 ? -1 : 1;
-  if (+ship > 0) a.fm.set(+ship, (a.fm.get(+ship) || 0) + sg); else a.n += n;
+  if (+ship > 0) a.fm.set(+ship, (a.fm.get(+ship) || 0) + sg);
+  a.n += u != null ? u : +ship > 0 ? 0 : n;
   a.value = Math.max(0, a.value + value);
   map.set(seller, a);
 };
@@ -1434,16 +1508,16 @@ function cartAlternatives() {
     const it = list[f.id];
     let best = null, freed = 0;
     { const a = agg.get(f.seller); // la carte refusée ne part plus de chez ce vendeur : son port baisse (ou disparaît)
-      if (a) { const b = { ...a, n: Math.max(0, a.n - (+f.ship ? 0 : f.take)), value: Math.max(0, a.value - f.price * f.take) }; if (!b.n) { b.value = 0; b.fix = +f.ship ? 0 : b.fix; }
+      if (a) { const b = { ...a, n: Math.max(0, a.n - unitsOf(f.url, f.price, f.take, f.ship)), value: Math.max(0, a.value - f.price * f.take) }; if (!b.n) { b.value = 0; b.fix = +f.ship ? 0 : b.fix; }
         freed = cost(f.seller, a.n, a.value, a.tracked, a.fix) - cost(f.seller, b.n, b.value, b.tracked, b.fix); agg.set(f.seller, b); } }
     if (it) for (const o of filteredOffers(it).filter((o) => o.aid && !bad.has(String(o.aid)) && (o.qty || 1) >= f.take).sort((x, y) => x.price - y.price).slice(0, 60)) {
       country[o.seller] = country[o.seller] || o.country;
       const a = agg.get(o.seller) || { n: 0, value: 0, tracked: !!o.tracked, fix: 0 };
       const add = o.price * f.take, sf = +o.ship || 0;
-      const c = add + cost(o.seller, a.n + (sf ? 0 : f.take), a.value + add, a.tracked, Math.max(a.fix, sf)) - cost(o.seller, a.n, a.value, a.tracked, a.fix);
+      const c = add + cost(o.seller, a.n + unitsOf(f.url, o.price, f.take, sf), a.value + add, a.tracked, Math.max(a.fix, sf)) - cost(o.seller, a.n, a.value, a.tracked, a.fix);
       if (!best || c < best.c - 1e-9) best = { o, c, add };
     }
-    if (best) { const a = agg.get(best.o.seller) || { n: 0, value: 0, tracked: !!best.o.tracked, fix: 0 }, sf = +best.o.ship || 0; agg.set(best.o.seller, { ...a, n: a.n + (sf ? 0 : f.take), value: a.value + best.add, fix: Math.max(a.fix, sf) }); }
+    if (best) { const a = agg.get(best.o.seller) || { n: 0, value: 0, tracked: !!best.o.tracked, fix: 0 }, sf = +best.o.ship || 0; agg.set(best.o.seller, { ...a, n: a.n + unitsOf(f.url, best.o.price, f.take, sf), value: a.value + best.add, fix: Math.max(a.fix, sf) }); }
     out.push({ f, alt: best ? best.o : null, extra: best ? Math.round((best.c - f.price * f.take - freed) * 100) / 100 : null });
   }
   const ok = out.filter((x) => x.alt);
@@ -1501,8 +1575,8 @@ async function addToCart(orders, preset, mode) {
   const country = {}, onlyTracked = new Set(); // vendeurs qui n'envoient qu'en suivi : leur vrai port compte aussi pour les remplacements
   for (const id of Object.keys(scans)) for (const o of scans[id].offers || []) { if (o.country && !country[o.seller]) country[o.seller] = o.country; if (o.tracked) onlyTracked.add(o.seller); }
   const plan = new Map(); // ce qui partira chez chaque vendeur (pour calculer le port en plus d'une offre de remplacement)
-  const planAdd = (seller, n, value, ship) => planAddTo(plan, seller, n, value, ship);
-  items.forEach((it) => planAdd(it.seller, it.take, it.take * it.price, it.ship));
+  const planAdd = (it, sg) => planAddTo(plan, it.seller, sg * it.take, sg * it.take * it.price, it.ship, sg * unitsOf(it.url, it.price, it.take, it.ship));
+  items.forEach((it) => planAdd(it, 1));
   const sendCost = (seller, n, value, fix) => orderSend(seller, n, value, fix, country[seller], onlyTracked.has(seller) || !!shipSeenOf(seller));
   const tryAdd = async (it) => { // une demande d'ajout ; renvoie '' si c'est bon, sinon la raison du refus
     const [, lang, g] = new URL(ORIGIN + it.url).pathname.split('/');
@@ -1548,7 +1622,7 @@ async function addToCart(orders, preset, mode) {
     dead.add(String(it.aid));
     const sendOf = (x) => { const a = plan.get(x); return a ? sendCost(x, a.n, a.value, planFix(a)) : 0; };
     let freed = sendOf(it.seller); // port économisé chez le vendeur de l'offre partie : compte dans l'écart affiché
-    planAdd(it.seller, -it.take, -it.take * it.price, it.ship);
+    planAdd(it, -1);
     freed -= sendOf(it.seller);
     if (sellerLimit(why)) blockedSellers.add(it.seller); // « montant maximum de copies que ce vendeur vend à la fois » : ce vendeur est exclu
     else if (/maximum|limite|limit/i.test(why)) return null; // (« valeur maximum » : souvent déjà dans ton panier — vérifié à la fin)
@@ -1562,14 +1636,14 @@ async function addToCart(orders, preset, mode) {
       let best = null;
       for (const o of cand) {
         const a = plan.get(o.seller) || { n: 0, value: 0, fm: new Map() }, add = o.price * it.take, sf = +o.ship || 0, f0 = planFix(a);
-        const c = add + sendCost(o.seller, a.n + (sf ? 0 : it.take), a.value + add, Math.max(f0, sf)) - sendCost(o.seller, a.n, a.value, f0) + (freshKeys.has(String(o.aid)) ? 0 : 0.001); // à prix égal : l'offre vue à l'instant
+        const c = add + sendCost(o.seller, a.n + unitsOf(it.url, o.price, it.take, sf), a.value + add, Math.max(f0, sf)) - sendCost(o.seller, a.n, a.value, f0) + (freshKeys.has(String(o.aid)) ? 0 : 0.001); // à prix égal : l'offre vue à l'instant
         if (!best || c < best.c) best = { o, c };
       }
       if (!best) return null;
       const alt = { ...it, aid: best.o.aid, price: best.o.price, seller: best.o.seller, ship: +best.o.ship || 0 };
       const err = await tryAdd(alt);
       if (!err) {
-        planAdd(alt.seller, alt.take, alt.take * alt.price, alt.ship);
+        planAdd(alt, 1);
         const extra = Math.round((best.c - it.take * it.price - freed) * 100) / 100;
         replaced.push({ name: it.name, from: it.seller, to: alt.seller, extra, item: alt });
         logAction(`Remplacée tout de suite : ${it.name} — ${it.seller} → ${alt.seller} (${euro(alt.price)}, écart ${extra >= 0 ? '+' : ''}${euro(extra)})`);
@@ -1690,7 +1764,9 @@ async function addToCart(orders, preset, mode) {
     (replaced.length ? `<br>🔁 ${esc(TF('{n} offre(s) partie(s) remplacée(s) tout de suite (écart {d}) :', { n: replaced.length, d: (replaced.reduce((t, x) => t + x.extra, 0) >= 0 ? '+' : '−') + euro(Math.abs(replaced.reduce((t, x) => t + x.extra, 0))) }))} ${esc(replaced.slice(0, 6).map((x) => `${x.name} (${x.from} → ${x.to})`).join(', ') + (replaced.length > 6 ? ` +${replaced.length - 6}` : ''))} ` : '') +
     (cartSummaryLast ? `<br>💶 ${esc(TF('Total de ton panier Cardmarket : {a} (dont Trustee Service {t}).', { a: euro(cartSummaryLast.total), t: euro(cartSummaryLast.trust) }))} ` : '') +
     (shipGaps.length ? `<br>⚠ ${esc(TF('Port plus cher que prévu dans ton panier Cardmarket (+{d}) :', { d: euro(shipGaps.reduce((t, g) => t + g.now - g.was, 0)) }))} ${esc(shipGaps.slice(0, 6).map((g) => `${g.seller} (${euro(g.was)} → ${euro(g.now)})`).join(', ') + (shipGaps.length > 6 ? ` +${shipGaps.length - 6}` : ''))}.` +
-      (shipGaps.some((g) => g.learned) ? ` ${esc(T(willResync ? 'Ces vendeurs n\'envoient qu\'en suivi : c\'est retenu, nouveau calcul en cours…' : 'Ces vendeurs n\'envoient qu\'en suivi : c\'est retenu, clique sur « ↻ Recalculer » pour un meilleur panier à jour.'))}` : '') + ' ' : '') +
+      (shipGaps.some((g) => g.learned) ? ` ${esc([
+        shipGaps.some((g) => g.learned && !g.heavy) ? T('Vendeurs qui n\'envoient qu\'en suivi : c\'est retenu.') : '', shipGaps.some((g) => g.learned && g.heavy) ? T('Cartes plus lourdes que prévu : c\'est retenu.') : '',
+        T(willResync ? 'Nouveau calcul en cours…' : 'Clique sur « ↻ Recalculer » pour un meilleur panier à jour.')].filter(Boolean).join(' '))}` : '') + ' ' : '') +
     `<a href="${ORIGIN}/fr/${encodeURIComponent(game)}/ShoppingCart" target="_blank">Ouvrir mon panier Cardmarket</a> pour vérifier et payer.` +
     (jobFailed.length ? `<br>❌ ${jobFailed.length} pas ajouté(s) au panier : la liste est à droite, dans « Pas ajoutés au panier ».` : '') +
     (jobStop ? `<br>⏹ ${esc(jobStop)}` : ''));
@@ -1946,7 +2022,7 @@ async function runCompare(opts = {}) {
       saveSettings();
       const tx = await wizardTrackedExtra(rd);
       results.push({ game, url: resUrl, wanted: parseInt(dd[0], 10) || 0, value: parseEuro(dd[1]), found: parseInt(dd[2], 10) || 0, ship: parseEuro(dd[3]), orders: parseInt(dd[4], 10) || 0, total: parseEuro(dd[5]), missing,
-        trackedExtra: tx.extra, trust: tx.trust, tTrust: tx.tTrust });
+        trackedExtra: tx.extra, trust: tx.trust, tTrust: tx.tTrust, by: tx.by });
       logAction(`Shopping Wizard : ${euro(results.at(-1).total)}, en lettre suivie ${euro(results.at(-1).total + results.at(-1).trackedExtra)}`);
     }
   } catch (e) { error = e.message === 'stop' ? T('comparaison arrêtée') : e.message; }
@@ -2283,22 +2359,25 @@ async function importWizardOffers(rd) {
 async function wizardTrackedExtra(rd) {
   // 1) la page des résultats (onglet de travail) affiche « Total en lettre suivie » (calculé par wizard.js) : on relit la valeur
   for (let i = 0; i < 24; i++) {
-    const v = await inWorker(() => { const e = document.getElementById('tcgph-tracked'); return e ? { t: +e.dataset.total, w: +e.dataset.wizTotal, tr: +e.dataset.trust, tt: +e.dataset.tTrust } : null; }).catch(() => null);
-    if (v && isFinite(v.t) && isFinite(v.w)) return { extra: Math.max(0, Math.round((v.t - v.w) * 100) / 100), trust: +v.tr || 0, tTrust: +v.tt || 0 };
+    const v = await inWorker(() => { const e = document.getElementById('tcgph-tracked'); return e ? { t: +e.dataset.total, w: +e.dataset.wizTotal, tr: +e.dataset.trust, tt: +e.dataset.tTrust, by: JSON.parse(e.dataset.by || '[]') } : null; }).catch(() => null);
+    if (v && isFinite(v.t) && isFinite(v.w)) return { extra: Math.max(0, Math.round((v.t - v.w) * 100) / 100), trust: +v.tr || 0, tTrust: +v.tt || 0, by: v.by || [] };
     await sleep(500);
   }
   // 2) sinon, même calcul ici sur la page téléchargée
   try {
     const r = await CMWizard.compute(rd, (c) => loadShipTable(c, settings.myCountry));
-    if (r.orders.length) return { extra: Math.max(0, Math.round((r.tTotal - r.total) * 100) / 100), trust: r.trust || 0, tTrust: r.tTrust || 0 };
+    if (r.orders.length) return { extra: Math.max(0, Math.round((r.tTotal - r.total) * 100) / 100), trust: r.trust || 0, tTrust: r.tTrust || 0, by: r.by || [] };
   } catch {}
-  return { extra: 0, trust: 0, tTrust: 0 };
+  return { extra: 0, trust: 0, tTrust: 0, by: [] };
 }
 // total du Shopping Wizard tel qu'on le compare : + passage en suivi si « Toujours en lettre suivie » est coché
 // + Trustee Service estimé (le Shopping Wizard ne le compte pas, le meilleur panier et le vrai panier si)
-const cmTrust = (x) => (settings.alwaysTracked ? (x.tTrust || 0) : (x.trust || 0));
-const cmTotal = () => cmCompare.results.reduce((a, x) => a + x.total + (settings.alwaysTracked ? x.trackedExtra || 0 : 0) + cmTrust(x), 0);
-const cmTrackedExtra = () => (settings.alwaysTracked ? cmCompare.results.reduce((a, x) => a + (x.trackedExtra || 0), 0) : 0);
+// by : par commande [prix de sa carte la plus chère, passage en suivi, Trustee en plus] -> « suivi dès qu'une carte vaut X € »
+const cmBy = (x, k) => (+settings.trackFrom > 0 && !settings.alwaysTracked ? (x.by || []).reduce((t, b) => t + (b[0] >= settings.trackFrom - 0.001 ? b[k] : 0), 0) : 0);
+const cmMore = (x) => (settings.alwaysTracked ? x.trackedExtra || 0 : cmBy(x, 1));
+const cmTrust = (x) => (settings.alwaysTracked ? (x.tTrust || 0) : (x.trust || 0) + cmBy(x, 2));
+const cmTotal = () => cmCompare.results.reduce((a, x) => a + x.total + cmMore(x) + cmTrust(x), 0);
+const cmTrackedExtra = () => cmCompare.results.reduce((a, x) => a + cmMore(x), 0);
 
 // compteur : Cardmarket limite le Shopping Wizard à 10 utilisations par jour et par compte.
 // On peut toujours cliquer ; au-delà, le compteur passe en négatif (-1, -2…).
@@ -2583,27 +2662,32 @@ function renderScanned() {
 // ---------- Frais de port officiels (API publique de l'aide Cardmarket) ----------
 // https://help.cardmarket.com/api/shippingCosts?fromCountry=<vendeur>&toCountry=<toi>
 let shipTables = {}; // "from_to" -> [{name, tracked, maxValue, maxWeight, price, virtual}]
-const SHIP_MAX_AGE = 14 * 24 * 3600 * 1000; // les tarifs changent rarement : 14 jours
+const SHIP_MAX_AGE = 24 * 3600 * 1000; // 1 jour : après une hausse (La Poste…), 14 jours donnaient des paniers calculés avec les anciens prix
+const shipAt = {}; // "from_to" -> date des tarifs en mémoire (page laissée ouverte plusieurs jours)
+const unpackMethods = (l) => l.map((m) => ({ ...m, maxValue: m.maxValue == null ? Infinity : m.maxValue }));
 async function loadShipTable(from, to) {
   const key = `${from}_${to}`;
-  if (Array.isArray(shipTables[key]) && shipTables[key].length) return shipTables[key];
+  if (Array.isArray(shipTables[key]) && shipTables[key].length && Date.now() - (shipAt[key] || 0) < SHIP_MAX_AGE) return shipTables[key];
   const cached = (await chrome.storage.local.get('ship_' + key))['ship_' + key];
   // (le stockage transforme Infinity en null : « pas de valeur max » redevient Infinity)
   // des tarifs vides en mémoire viennent d'une réponse ratée : on les redemande
-  if (cached && cached.methods && cached.methods.length && Date.now() - cached.date < SHIP_MAX_AGE) return (shipTables[key] = cached.methods.map((m) => ({ ...m, maxValue: m.maxValue == null ? Infinity : m.maxValue })));
+  const have = !!(cached && cached.methods && cached.methods.length);
+  if (have && Date.now() - cached.date < SHIP_MAX_AGE) { shipAt[key] = cached.date; return (shipTables[key] = unpackMethods(cached.methods)); }
+  // l'aide Cardmarket ne répond pas : les derniers tarifs connus valent mieux que rien (redemandés dans 10 min)
+  const old = () => { if (!have) return null; shipAt[key] = Date.now() - SHIP_MAX_AGE + 6e5; return (shipTables[key] = unpackMethods(cached.methods)); };
   try {
     const r = await fetch(`https://help.cardmarket.com/api/shippingCosts?locale=fr&fromCountry=${from}&toCountry=${to}&preview=false`);
-    if (!r.ok) { logAction(`Tarifs de port Cardmarket pas chargés : ${countryName(from)} → ${countryName(to)} (réponse ${r.status})`, 'erreur'); return null; }
+    if (!r.ok) { logAction(`Tarifs de port Cardmarket pas chargés : ${countryName(from)} → ${countryName(to)} (réponse ${r.status})`, 'erreur'); return old(); }
     const j = await r.json();
     const methods = (Array.isArray(j) ? j : []).map((m) => ({
       name: m.name, tracked: !!m.isTracked, virtual: !!m.isVirtual, letter: !!m.isLetter,
       maxValue: CMParse.parsePrice(m.maxValue) || Infinity, maxWeight: +m.maxWeight || 0, price: CMParse.parsePrice(m.price),
     })).filter((m) => m.price != null && m.maxWeight > 0);
-    if (!methods.length) { logAction(`Tarifs de port Cardmarket vides : ${countryName(from)} → ${countryName(to)}`, 'erreur'); delete shipTables[key]; return null; }
-    shipTables[key] = methods;
+    if (!methods.length) { logAction(`Tarifs de port Cardmarket vides : ${countryName(from)} → ${countryName(to)}`, 'erreur'); delete shipTables[key]; return old(); }
+    shipTables[key] = methods; shipAt[key] = Date.now();
     chrome.storage.local.set({ ['ship_' + key]: { date: Date.now(), methods } });
     return methods;
-  } catch { return null; } // pas de réseau : on utilisera les tarifs manuels des réglages
+  } catch { return old(); } // pas de réseau et rien en mémoire : on utilisera les tarifs manuels des réglages
 }
 // charge les tarifs pour tous les pays de vendeurs présents dans les scans
 async function ensureShipTables() {
@@ -2641,7 +2725,7 @@ function feeInfo(from) {
 const feeScore = (from) => feeInfo(from)?.score ?? null;
 // « Sans frais de douane » : tous les pays de ta zone douanière, sans limite de prix (UE -> les 27, Suisse -> CH + LI, R.-U. -> R.-U.…)
 const europeIds = () => noCustomsIds();
-// charge les tarifs de tous les pays d'Europe vers toi (gardés 14 jours), 6 à la fois
+// charge les tarifs de tous les pays d'Europe vers toi (redemandés 1 fois par jour), 6 à la fois
 let europeLoading = null;
 function loadEuropeTables() {
   const me = +settings.myCountry;
@@ -2726,14 +2810,14 @@ function bestLines() {
   sellerCountryCache = null;
   return items()
     .filter((it) => it.checked && scans[it.id])
-    .map((it) => ({ id: it.id, name: it.name, sub: it.sub, game: it.game, url: it.url, qty: it.qty, offers: filteredOffers(it, effLangs(it)) }));
+    .map((it) => ({ id: it.id, name: it.name, sub: it.sub, game: it.game, url: it.url, qty: it.qty, heavy: isHeavy(it.url), offers: filteredOffers(it, effLangs(it)) }));
 }
 function bestSig(lines) {
   const st = Object.keys(settings).filter((k) => !/avg|time|seen|tuto|cmWants|log|uiLang|view|zoom|width|banner|v1\d\d/i.test(k)).sort().map((k) => k + '=' + JSON.stringify(settings[k])).join(';');
-  const sh = Object.keys(shipTables).sort().map((k) => k + ':' + (Array.isArray(shipTables[k]) ? shipTables[k].length : '')).join(',');
+  const sh = Object.keys(shipTables).sort().map((k) => k + ':' + (Array.isArray(shipTables[k]) ? shipTables[k].reduce((t, m) => t + m.price * (1 + m.maxWeight / 1000), 0).toFixed(3) : '')).join(',');
   const ln = lines.map((l) => l.id + 'x' + l.qty + ':' + l.offers.map((o) => artKey(o) + '@' + o.price + '/' + o.qty).join(',')).join('|');
   const ss = Object.keys(shipSeen).filter((k) => shipSeenOf(k)).sort().join(',');
-  let h = 5381; const str = st + '#' + sh + '#' + ln + '#' + ss;
+  let h = 5381; const str = st + '#' + sh + '#' + ln + '#' + ss + '#' + lines.filter((l) => l.heavy).map((l) => l.id + l.heavy.toFixed(2)).join(',');
   for (let i = 0; i < str.length; i++) h = ((h * 33) ^ str.charCodeAt(i)) >>> 0;
   return h + ':' + str.length;
 }
@@ -2880,7 +2964,7 @@ function renderBest() {
       <div class="oh" data-toggle>
         <span class="chev">▾</span>
         <div><div class="who">${(() => { const c = countryId(o.lines[0]?.opt.picked[0]?.country || ''); return c ? `<span class="flag" title="${esc(cLabel(c, countryName(c)))}">${flagOf(c)}</span> ` : ''; })()}<a href="${esc(sellerUrl(o.seller, game))}" target="_blank">${esc(o.seller)}</a></div>
-          <div class="tags"><span class="tag">${TP(`${o.n} carte${o.n > 1 ? 's' : ''}`, '{n} carte(s)', { n: o.n })}</span><span class="tag ok"${o.fixed ? ` title="${esc(T('Port indiqué par le vendeur sur l\'offre (produit scellé : booster, deck, boîte…)'))}"` : ''}>${esc(o.fixed ? T('Port du vendeur') : o.shipName)} ${euro(o.ship)}</span>${o.tracked ? `<span class="tag warn"${shipSeenOf(o.seller) ? ` title="${esc(T('Vu dans ton panier Cardmarket : ce vendeur ne propose qu\'un envoi suivi'))}"` : ''}>envoi suivi seulement</span>` : ''}${o.duty > 0.004 ? `<span class="tag warn" title="${esc(T('Vendeur hors de ta zone douanière : TVA à l\'import + droit de douane / frais de dédouanement (estimation)'))}">${esc(TF('douane ≈ {a}', { a: euro(o.duty) }))}</span>` : ''}${o.trust > 0.004 ? `<span class="tag" title="${esc(T(TRUST_TIP))}">Trustee ${euro(o.trust)}</span>` : ''}</div></div>
+          <div class="tags"><span class="tag">${TP(`${o.n} carte${o.n > 1 ? 's' : ''}`, '{n} carte(s)', { n: o.n })}</span><span class="tag ok"${o.fixed ? ` title="${esc(T('Port indiqué par le vendeur sur l\'offre (produit scellé : booster, deck, boîte…)'))}"` : ''}>${esc(o.fixed ? T('Port du vendeur') : o.shipName)} ${euro(o.ship)}</span>${o.tracked ? `<span class="tag warn"${shipSeenOf(o.seller) ? ` title="${esc(T('Vu dans ton panier Cardmarket : ce vendeur ne propose qu\'un envoi suivi'))}"` : ''}>envoi suivi seulement</span>` : ''}${o.trackWish ? `<span class="tag ok" title="${esc(TF('Une carte de cette commande vaut {p} ou plus : choisis bien l\'envoi suivi dans ton panier Cardmarket', { p: euro(+settings.trackFrom) }))}">${esc(T('📬 suivi voulu'))}</span>` : ''}${o.lines.some((x) => x.line.heavy) ? `<span class="tag" title="${esc(T('Vu dans un panier Cardmarket : une carte de cette commande compte plus lourd qu\'une carte normale'))}">${esc(T('⚖ carte lourde'))}</span>` : ''}${o.duty > 0.004 ? `<span class="tag warn" title="${esc(T('Vendeur hors de ta zone douanière : TVA à l\'import + droit de douane / frais de dédouanement (estimation)'))}">${esc(TF('douane ≈ {a}', { a: euro(o.duty) }))}</span>` : ''}${o.trust > 0.004 ? `<span class="tag" title="${esc(T(TRUST_TIP))}">Trustee ${euro(o.trust)}</span>` : ''}</div></div>
         <div class="tot"><b>${euro(o.total)}</b><span>${euro(o.items)} + port ${euro(o.ship)}${o.duty > 0.004 ? ` + ${esc(T('douane'))} ${euro(o.duty)}` : ''}${o.trust > 0.004 ? ` + Trustee ${euro(o.trust)}` : ''}</span></div>
         <button class="btn ghost sm" data-cart="${esc(o.seller)}" title="Ajouter seulement cette commande au panier Cardmarket">🛒 Ajouter</button>
       </div>
@@ -2924,11 +3008,12 @@ function renderBest() {
   $('best').classList.toggle('withSide', !!side);
   const cl = (id) => cLabel(+id, countryName(id));
   const scope = !settings.sellerCountries.length ? T('vendeurs de tous les pays') : settings.sellerCountries.length === 1 ? TF('vendeurs : {c}', { c: cl(settings.sellerCountries[0]) }) : TF('{n} pays de vendeurs', { n: settings.sellerCountries.length });
-  $('bestSub').textContent = `${TP(`${n} carte${n > 1 ? 's' : ''}`, '{n} carte(s)', { n })} · ${scope} · ${TF('livré en {c}', { c: cl(settings.myCountry) })} · ${T('frais de port officiels Cardmarket')}${settings.alwaysTracked ? ' · ' + T('toujours en suivi') : ''}${settings.customs ? ' · ' + T('douane comptée (estimation)') : ''}`;
+  $('bestSub').textContent = `${TP(`${n} carte${n > 1 ? 's' : ''}`, '{n} carte(s)', { n })} · ${scope} · ${TF('livré en {c}', { c: cl(settings.myCountry) })} · ${T('frais de port officiels Cardmarket')}${settings.alwaysTracked ? ' · ' + T('toujours en suivi') : +settings.trackFrom > 0 ? ' · ' + TF('suivi dès qu\'une carte vaut {p}', { p: euro(+settings.trackFrom) }) : ''}${settings.customs ? ' · ' + T('douane comptée (estimation)') : ''}`;
 }
 
 // ---------- Vue : Réglages ----------
 function renderSettings() {
+  renderTrack();
   const w15 = $('warn1015'); if (w15) { w15.hidden = freq1015() < 1; w15.textContent = warn1015Text(); }
   document.querySelectorAll('[data-s]').forEach((el) => {
     const v = settings[el.dataset.s];
@@ -2938,7 +3023,7 @@ function renderSettings() {
   $('letterInfo').innerHTML = Array.isArray(own) && own.length
     ? `<b>${esc(TF('Tarifs officiels {a} → {b}', { a: cLabel(+settings.myCountry, countryName(settings.myCountry)), b: cLabel(+settings.myCountry, countryName(settings.myCountry)) }))}</b> ${esc(T('(mis à jour tout seuls) :'))}<br>` +
       [[4, 5], [17, 20], [40, 30], [80, 60]].map(([n, v]) => { const x = Optimizer.shipping(n, v, false, settings, own); return `${esc(TF('{n} cartes ({v}) :', { n, v: euro(v) }))} ${esc(x.name)} ${euro(x.cost)}`; }).join('<br>') +
-      `<br><span class="muted">${esc(T('Lettre 20 g = 4 cartes, 50 g = 17, 100 g = 40. Suivi obligatoire au-dessus de 25 €. Chaque vendeur a les tarifs de SON pays vers le tien.'))}</span>`
+      `<br><span class="muted">${esc(T('Lettre 20 g = 4 cartes, 50 g = 17, 100 g = 40. Suivi obligatoire au-dessus de 25 €. Chaque vendeur a les tarifs de SON pays vers le tien.'))} ${esc(T('Certaines cartes comptent plus lourd : c\'est appris en lisant ton panier.'))}</span>`
     : esc(T('Tarifs officiels pas encore chargés (ils se chargent au calcul du panier). En attendant, les tarifs manuels ci-dessous sont utilisés.'));
   $('defLangs').innerHTML = LANGS.map(([n, c]) => `<span class="chip ${settings.defaultLangs.includes(n) ? 'on' : ''}" data-deflang="${esc(n)}" title="${esc(n)}">${c}</span>`).join('');
   $('defCond').innerHTML = `<option value="">Tous états</option>` + CONDS.slice(0, 6).map(([k, l]) => `<option value="${k}" ${settings.defaultCond === k ? 'selected' : ''}>${TF('{c} et mieux', { c: `${k} (${l})` })}</option>`).join('');
@@ -2966,9 +3051,16 @@ function renderSettings() {
   $('nBlocked').textContent = bl.length ? `(${bl.length})` : '';
   $('blockedList').innerHTML = bl.length ? bl.map((s) => `<span class="chip on" data-unblock="${esc(s)}" title="${esc(T('Débloquer'))}">${esc(s)} ✕</span>`).join('') : `<span class="muted">${esc(T('Aucun. Bloque un vendeur avec 🚫 sur une page Cardmarket.'))}</span>`;
   $('nIgnored').textContent = TF('{n} offre(s)', { n: Object.keys(ignored).length });
+  renderHeavy();
   const ts = Object.keys(shipSeen).filter((k) => shipSeenOf(k)).sort();
   $('nShipSeen').textContent = ts.length ? `(${ts.length})` : '';
   $('shipSeenList').innerHTML = ts.length ? ts.map((k) => `<span class="chip on" data-unship="${esc(k)}" title="${esc(T('Oublier'))}">${esc(shipSeen[k].seller || k)} · ${euro(shipSeen[k].cost)} ✕</span>`).join('') : `<span class="muted">${esc(T('Aucun pour l\'instant : c\'est appris tout seul en lisant ton panier Cardmarket.'))}</span>`;
+}
+
+function renderHeavy() {
+  const h = [...heavyCards().heavy].sort((a, b) => a[1].name.localeCompare(b[1].name));
+  $('nHeavy').textContent = h.length ? `(${h.length})` : '';
+  $('heavyList').innerHTML = h.length ? h.map(([k, n]) => `<span class="chip on" data-unheavy="${esc(k)}" title="${esc(T('Oublier'))}">${esc(n.name)} ✕</span>`).join('') : `<span class="muted">${esc(T('Aucun pour l\'instant : c\'est appris tout seul en lisant ton panier Cardmarket.'))}</span>`;
 }
 
 // ---------- UI générale ----------
@@ -3302,6 +3394,23 @@ $('best').addEventListener('click', (e) => {
   if (t && !e.target.closest('a')) t.parentElement.classList.toggle('closed');
 });
 
+// 📬 Envoi suivi : seulement si obligatoire / dès qu'une carte vaut X € / toujours (copies dans « Cartes scannées », « Meilleur panier », Réglages)
+const trackMode = () => (settings.alwaysTracked ? 'all' : +settings.trackFrom > 0 ? 'card' : 'min');
+function renderTrack() {
+  document.querySelectorAll('.trk-mode').forEach((el) => { el.value = trackMode(); });
+  document.querySelectorAll('.trk-from').forEach((el) => { if (document.activeElement !== el) el.value = +settings.trackFrom || +settings.trackFromLast || 10; el.parentElement.hidden = trackMode() !== 'card'; });
+}
+document.addEventListener('change', (e) => {
+  const m = e.target.classList?.contains('trk-mode'), f = e.target.classList?.contains('trk-from');
+  if (!m && !f) return;
+  const box = e.target.closest('.trk'), v = Math.round((parseFloat(String(box.querySelector('.trk-from').value).replace(',', '.')) || 0) * 100) / 100;
+  const mode = m ? e.target.value : 'card';
+  settings.alwaysTracked = mode === 'all';
+  settings.trackFrom = mode === 'card' ? Math.max(0.01, v || 10) : 0;
+  if (settings.trackFrom) settings.trackFromLast = settings.trackFrom; // retrouvé si tu repasses sur ce choix
+  saveSettings(); renderSettings(); renderScanned();
+  if (!$('v-best').hidden) refreshBest();
+});
 // réglages (y compris les copies dans "Cartes scannées" et "Meilleur panier")
 document.addEventListener('change', (e) => {
   const k = e.target.dataset.s; if (!k) return;
@@ -3327,6 +3436,8 @@ $('v-settings').addEventListener('click', (e) => {
   const ub = e.target.closest('[data-unblock]');
   if (ub) { delete blocked[ub.dataset.unblock]; chrome.storage.local.set({ cmBlocked: blocked }); renderSettings(); }
   const us = e.target.closest('[data-unship]');
+  const uh = e.target.closest('[data-unheavy]');
+  if (uh) { weightObs = weightObs.filter((o) => !(o.cls > o.exp && o.items.some((x) => x[0] === uh.dataset.unheavy))); weightCache = null; chrome.storage.local.set({ cartWeights: weightObs }); renderSettings(); }
   if (us) { delete shipSeen[us.dataset.unship]; saveShipSeen(); renderSettings(); }
 });
 $('sellerScope').addEventListener('change', (e) => {
@@ -3417,7 +3528,7 @@ async function renderShipping() {
   draw('toMe', (id) => [id, me]);
   draw('fromMe', (id) => [me, id]);
 }
-// télécharger TOUS les trajets (35 × 35), doucement, gardés 14 jours
+// télécharger TOUS les trajets (35 × 35), doucement
 let dlShipRunning = false;
 async function downloadAllShipping() {
   if (dlShipRunning) { dlShipRunning = false; return; }
@@ -3435,7 +3546,7 @@ async function downloadAllShipping() {
     if (!had) { fetched++; await sleep(700); } // doucement avec le site d'aide
     $('dlShipInfo').textContent = `⬇ Tarifs : ${done}/${pairs.length} trajets (${countryName(f)} → ${countryName(t)})…`;
   }
-  $('dlShipInfo').textContent = dlShipRunning ? `✔ Tous les tarifs sont téléchargés (${pairs.length} trajets, ${fetched} nouveaux). Ils sont gardés 14 jours.` : `Téléchargement arrêté (${done}/${pairs.length}).`;
+  $('dlShipInfo').textContent = dlShipRunning ? `✔ Tous les tarifs sont téléchargés (${pairs.length} trajets, ${fetched} nouveaux). Ils se remettent à jour tout seuls.` : `Téléchargement arrêté (${done}/${pairs.length}).`;
   dlShipRunning = false;
   $('dlAllShip').textContent = '⬇ Télécharger tous les tarifs';
 }
@@ -3456,17 +3567,69 @@ document.addEventListener('error', (e) => {
 }, true);
 
 // Démarrage
-// ---------- Export / import (tout sauf les scans) ----------
-const BACKUP_KEYS = ['cmList', 'cmCats', 'cmSettings', 'cmIgnored', 'cmBlocked'];
+// ---------- Export / import ----------
+// Format 2 (1.55) : le fichier est découpé en parties, et tu choisis lesquelles exporter, puis lesquelles importer.
+// Les fichiers d'avant (format 1 : liste, catégories, réglages, offres ignorées, vendeurs bloqués) s'importent toujours.
+const BACKUP_FORMAT = 2;
+const BACKUP_PARTS = [
+  { id: 'cards', label: '🃏 Cartes et catégories', keys: ['cmList', 'cmCats'] },
+  { id: 'settings', label: '⚙ Réglages', keys: ['cmSettings'] },
+  { id: 'sellers', label: '🚫 Vendeurs bloqués et offres ignorées', keys: ['cmBlocked', 'cmIgnored'] },
+  { id: 'learned', label: '🧠 Ce que l\'extension a appris (vendeurs en suivi seulement, cartes lourdes, cartes brillantes)', keys: ['sellerShipSeen', 'cartWeights', 'shinyIds'] },
+  { id: 'scans', label: '🔍 Offres scannées (gros fichier, utile pour changer de navigateur tout de suite)', keys: [], prefix: 'scan_', off: true },
+];
+// réglages propres à CET ordinateur ou à ce compte : jamais exportés, et gardés tels quels à l'import
+const LOCAL_SETTINGS = ['cmWizard', 'cmWants', 'net', 'vpnOk', 'hits1015', 'upd', 'seenVersion', 'avgScanSec', 'stockTipAt', 'tutoDone'];
+const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+const partKeys = (part, all) => Object.keys(all).filter((k) => part.keys.includes(k) || (part.prefix && k.startsWith(part.prefix)));
+const partCount = (part, all) => part.id === 'cards' ? Object.keys(all.cmList || {}).length : part.id === 'scans' ? partKeys(part, all).length
+  : part.id === 'sellers' ? Object.keys(all.cmBlocked || {}).length + Object.keys(all.cmIgnored || {}).length
+  : part.id === 'learned' ? Object.keys(all.sellerShipSeen || {}).length + (all.cartWeights || []).length + Object.keys(all.shinyIds || {}).length : null;
+// petite fenêtre : cases à cocher + bouton ; renvoie { parts, mode } ou null si on ferme
+function backupBox({ title, note, all, ok, modes }) {
+  return new Promise((resolve) => {
+    const d = document.createElement('dialog'); d.id = 'bkBox';
+    const rows = BACKUP_PARTS.filter((p) => partKeys(p, all).length).map((p) => { const n = partCount(p, all); return `<label class="check"><input type="checkbox" value="${p.id}"${p.off && !modes || (n === 0) ? '' : ' checked'}> ${esc(T(p.label))}${n != null ? ` <i class="muted">(${n})</i>` : ''}</label>`; }).join('');
+    d.innerHTML = `<form method="dialog"><h3>${esc(title)}</h3><p class="muted">${esc(note)}</p>${rows}
+      ${modes ? `<div class="bk-mode"><b>${esc(T('Pour les cartes :'))}</b><label class="check"><input type="radio" name="bkm" value="replace" checked> ${esc(T('remplacer ma liste'))}</label><label class="check"><input type="radio" name="bkm" value="add"> ${esc(T('ajouter à ma liste (les cartes que j\'ai déjà ne changent pas)'))}</label></div>` : ''}
+      <div class="bk-btns"><button class="btn ghost" value="">${esc(T('Annuler'))}</button><button class="btn primary" value="ok">${esc(ok)}</button></div></form>`;
+    d.addEventListener('close', () => {
+      const parts = [...d.querySelectorAll('input[type=checkbox]:checked')].map((x) => x.value), mode = d.querySelector('input[name=bkm]:checked')?.value || 'replace';
+      d.remove(); resolve(d.returnValue === 'ok' && parts.length ? { parts, mode } : null);
+    });
+    document.body.appendChild(d); d.showModal();
+  });
+}
 $('exportBtn').addEventListener('click', async () => {
-  const d = await chrome.storage.local.get(BACKUP_KEYS);
-  const file = { app: 'tcg-price-hunter', format: 1, date: new Date().toISOString(), data: d };
+  const all = await chrome.storage.local.get(null);
+  const pick = await backupBox({ title: T('⬇ Exporter'), note: T('Choisis ce que tu veux mettre dans le fichier.'), all, ok: T('Créer le fichier') });
+  if (!pick) return;
+  const data = {};
+  for (const p of BACKUP_PARTS) if (pick.parts.includes(p.id)) for (const k of partKeys(p, all)) data[k] = all[k];
+  if (data.cmSettings) { data.cmSettings = { ...data.cmSettings }; LOCAL_SETTINGS.forEach((k) => delete data.cmSettings[k]); }
+  const file = { app: 'tcg-price-hunter', format: BACKUP_FORMAT, version: chrome.runtime.getManifest().version, date: new Date().toISOString(), data };
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(file, null, 1)], { type: 'application/json' }));
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(file, null, pick.parts.includes('scans') ? 0 : 1)], { type: 'application/json' }));
   a.download = 'tcg-price-hunter-sauvegarde-' + new Date().toISOString().slice(0, 10) + '.json';
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  banner(TF('Sauvegarde exportée : {n} carte(s), catégories et réglages (sans les scans).', { n: Object.keys(d.cmList || {}).length }));
+  banner(TF('Sauvegarde exportée : {l}.', { l: BACKUP_PARTS.filter((p) => pick.parts.includes(p.id)).map((p) => T(p.label).replace(/ \(.*$/, '')).join(', ') }));
 });
+// Vérifie le contenu d'un fichier : une valeur du mauvais type ou une carte illisible est laissée de côté au lieu de casser la liste
+function cleanBackup(raw) {
+  const out = {};
+  for (const k of ['cmList', 'cmSettings', 'cmBlocked', 'cmIgnored', 'sellerShipSeen', 'shinyIds']) if (isObj(raw[k])) out[k] = raw[k];
+  for (const k of ['cmCats', 'cartWeights']) if (Array.isArray(raw[k])) out[k] = raw[k];
+  if (out.cmCats) out.cmCats = out.cmCats.filter((c) => typeof c === 'string');
+  if (out.cartWeights) out.cartWeights = out.cartWeights.filter((o) => isObj(o) && Array.isArray(o.items) && o.items.every((x) => Array.isArray(x) && typeof x[0] === 'string' && x[1] > 0 && typeof x[2] === 'string') && [o.at, o.n, o.exp, o.cls].every(Number.isFinite));
+  let skipped = 0;
+  if (out.cmList) out.cmList = Object.fromEntries(Object.entries(out.cmList).filter(([, it]) => {
+    const good = isObj(it) && typeof it.name === 'string' && /^\/[a-z]{2}\/[^/]+\/Products\//.test(it.url || '');
+    if (!good) skipped++;
+    return good;
+  }).map(([id, it]) => [id, { ...it, id, qty: Math.max(1, Math.round(+it.qty) || 1), img: /^(https:\/\/[a-z0-9.-]*cardmarket\.com)?\/(?!\/)/.test(it.img || '') ? it.img : '' }]));
+  for (const k of Object.keys(raw)) if (k.startsWith('scan_') && isObj(raw[k]) && Array.isArray(raw[k].offers)) out[k] = raw[k];
+  return { data: out, skipped };
+}
 // ---------- 🪶 Mode léger (petits PC) : seulement l'affichage, rien dans la recherche ni le calcul ----------
 // Gardé sur cet ordinateur (localStorage), donc pas dans l'export : un autre PC peut être plus puissant.
 const paintLite = () => $('liteBtn').setAttribute('aria-pressed', String(!!document.documentElement.dataset.lite));
@@ -3481,16 +3644,31 @@ paintLite();
 $('importBtn').addEventListener('click', () => { if (job.active) return banner('Un scan ou un ajout est en cours, attends la fin.'); $('importFile').value = ''; $('importFile').click(); });
 $('importFile').addEventListener('change', async (e) => {
   const f = e.target.files[0]; if (!f) return;
+  const unreadable = () => banner(T('Fichier illisible : ce n\'est pas une sauvegarde TCG Price Hunter.'));
   let file;
-  try { file = JSON.parse(await f.text()); } catch { return banner(T('Fichier illisible : ce n\'est pas une sauvegarde TCG Price Hunter.')); }
-  if (!file || !['tcg-price-hunter', 'panier-malin'].includes(file.app) || !file.data || typeof file.data.cmList !== 'object') return banner(T('Fichier illisible : ce n\'est pas une sauvegarde TCG Price Hunter.'));
-  const n = Object.keys(file.data.cmList).length;
-  if (!confirm(TF('Importer cette sauvegarde ({n} carte(s)) ?\n\nTa liste, tes catégories et tes réglages actuels seront remplacés. Les cartes reviennent « pas encore scannées ».', { n }))) return;
-  const all = await chrome.storage.local.get(null);
-  await chrome.storage.local.remove(Object.keys(all).filter((k) => k.startsWith('scan_') || k === 'cmPlan'));
-  const data = {};
-  for (const k of BACKUP_KEYS) if (file.data[k] != null) data[k] = file.data[k];
-  await chrome.storage.local.set(data);
+  try { file = JSON.parse(await f.text()); } catch { return unreadable(); }
+  if (!isObj(file) || !['tcg-price-hunter', 'panier-malin'].includes(file.app) || !isObj(file.data)) return unreadable();
+  if (+file.format > BACKUP_FORMAT) return banner(T('Cette sauvegarde vient d\'une version plus récente de l\'extension : mets l\'extension à jour, puis réessaie.'));
+  const { data, skipped } = cleanBackup(file.data);
+  if (!Object.keys(data).length) return unreadable();
+  const when = new Date(file.date), pick = await backupBox({ title: T('⬆ Importer'), all: data, ok: T('Importer'), modes: !!data.cmList,
+    note: TF('Sauvegarde du {d}. Choisis ce que tu veux reprendre : le reste ne change pas.', { d: isNaN(when) ? '?' : when.toLocaleDateString(settings.uiLang) }) + (skipped ? ' ' + TF('{n} carte(s) illisible(s) laissée(s) de côté.', { n: skipped }) : '') });
+  if (!pick) return;
+  if (job.active) return banner('Un scan ou un ajout est en cours, attends la fin.');
+  const all = await chrome.storage.local.get(null), has = (id) => pick.parts.includes(id), put = {};
+  for (const p of BACKUP_PARTS) if (has(p.id)) for (const k of partKeys(p, data)) put[k] = data[k];
+  if (put.cmSettings) for (const k of LOCAL_SETTINGS) { if (all.cmSettings && all.cmSettings[k] !== undefined) put.cmSettings[k] = all.cmSettings[k]; else delete put.cmSettings[k]; }
+  // appris et vendeurs : on complète ce que tu as déjà
+  for (const k of ['cmBlocked', 'cmIgnored', 'sellerShipSeen', 'shinyIds']) if (put[k]) put[k] = { ...(all[k] || {}), ...put[k] };
+  if (put.cartWeights) { const seen = new Set(); put.cartWeights = (all.cartWeights || []).concat(put.cartWeights).filter((o) => { const k = o.seller + JSON.stringify(o.items) + o.cls; if (seen.has(k)) return false; seen.add(k); return true; }).slice(-WEIGHT_MAX); }
+  const drop = [];
+  if (put.cmList && pick.mode === 'add') { put.cmList = { ...put.cmList, ...(all.cmList || {}) }; put.cmCats = [...new Set((all.cmCats || []).concat(put.cmCats || []))]; }
+  else if (put.cmList) drop.push(...Object.keys(all).filter((k) => k.startsWith('scan_') && !(k in put)), 'cmCartQty', 'cmCartFailed', 'cmCartRetry', 'cmCartResume', 'cmCartAdj', 'cmCompare'); // nouvelle liste : l'ancien panier ne correspond plus
+  if (put.cmList || has('scans')) drop.push('cmPlan');
+  // un scan plus récent que celui du fichier est gardé
+  for (const k of Object.keys(put)) if (k.startsWith('scan_') && !drop.includes(k) && all[k] && (+all[k].date || 0) >= (+put[k].date || 0) && pick.mode === 'add') delete put[k];
+  await chrome.storage.local.remove(drop);
+  await chrome.storage.local.set(put);
   location.reload();
 });
 
@@ -3586,6 +3764,12 @@ const WN_13 = [
 ];
 // Historique complet : toutes les nouveautés, version par version (la plus récente en haut)
 const CHANGELOG = [
+  ['1.55', [
+    ["⚖ Port plus juste", "Certaines cartes comptent plus lourd chez Cardmarket : 4 cartes peuvent passer à la lettre de 100 g. C'est maintenant appris en lisant ton panier, puis le meilleur panier est refait avec le vrai port."],
+    ["💶 Tarifs de port toujours à jour", "Les tarifs officiels de Cardmarket sont vérifiés chaque jour au lieu de tous les 14 jours : une hausse des prix est prise en compte tout de suite ou presque."],
+    ["📬 Envoi suivi selon le prix", "Nouveau choix : envoi suivi seulement si obligatoire, dès qu'une carte de la commande vaut le prix que tu choisis, ou toujours. Le meilleur panier en tient compte."],
+    ["💾 Export et import refaits", "Tu choisis ce que tu sauvegardes et ce que tu reprends : cartes, réglages, vendeurs, ce que l'extension a appris, et même les offres scannées. Les cartes peuvent remplacer ta liste ou s'y ajouter. Tes anciens fichiers marchent toujours."],
+  ]],
   ['1.54', [
     ["🏆 Meilleur panier moins cher, plus vite", "Nouveau calcul : chaque exemplaire peut partir chez n'importe quel vendeur, et des milliers de répartitions en plus sont essayées. Sur un vrai deck de 21 cartes : 76,03 € au lieu de 88,27 €, en 3 secondes au lieu de 12. Le scan Long saute aussi les pages qui ne peuvent plus servir."],
     ["🛒 Mise à jour du panier plus juste", "Quand une ligne du panier a trop d'exemplaires, seul le surplus est retiré. Si une offre part pendant l'ajout, sa remplaçante tient compte des vendeurs qui n'envoient qu'en suivi, elle n'est plus retirée par erreur, et l'écart de prix affiché compte tout le port."],

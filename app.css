@@ -244,3 +244,22 @@ table.t.fixed td:first-child { overflow: hidden; text-overflow: ellipsis; white-
 
 .foot { display: flex; gap: 8px; flex-wrap: wrap; }
 .foot .gh.dc:hover { background: rgba(88,101,242,.25); border-color: rgba(88,101,242,.6); }
+
+/* 📬 envoi suivi : choix + prix */
+.trkbox { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.trkbox.big { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; }
+.trkbox select, .trkbox input { padding: 4px 6px; }
+.trk-val[hidden] { display: none; }
+.trk-val { white-space: nowrap; }
+.trk-val input[type=number] { width: 76px; }
+/* fenêtre d'export / import */
+#bkBox { border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; width: min(560px, 92vw); background: #101a36; color: #f1f5ff; }
+#bkBox::backdrop { background: rgba(4, 7, 16, .7); }
+#bkBox h3 { margin: 0 0 6px; }
+#bkBox .check { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0; cursor: pointer; }
+#bkBox .bk-mode { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+#bkBox .bk-btns { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+/* fenêtre étroite : les boutons du titre passent à la ligne, les réglages ne débordent plus */
+@media (max-width: 1240px) { .vh-actions { flex-wrap: wrap; justify-content: flex-end; min-width: 0; } .grid2 > * { min-width: 0; } .grid2 .field { flex-wrap: wrap; } .grid2 .field select { max-width: 100%; } }
+@media (max-width: 1100px) { #v-settings .grid2 { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 1240px) { .grid2 .field > * { min-width: 0; max-width: 100%; } }

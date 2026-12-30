@@ -10,9 +10,9 @@
     cardW: 4,             // poids d'une carte (g) — seulement si les tarifs officiels ne sont pas dispo
     packW: 4,             // emballage (g)
     letterMaxW: 20,       // lettre : 20 g max
-    letterPrice: 1.82,    // Lettre
+    letterPrice: 1.97,    // Lettre
     letterMaxValue: 25,   // valeur max d'une lettre simple (€), 0 = pas de limite
-    trackedLetterPrice: 2.52, // Lettre suivie (Tracked Letter)
+    trackedLetterPrice: 2.67, // Lettre suivie (Tracked Letter)
     parcelMaxW: 250,      // colis : 250 g max
     parcelPrice: 6.49,    // Colis suivi (Tracked Parcel)
     franceOnly: true,     // seulement des vendeurs qui expédient depuis la France
@@ -21,11 +21,19 @@
 
   // poids d'un envoi selon le nombre de cartes (barème Cardmarket : lettre 20 g = 4 cartes, 50 g = 17, 100 g = 40)
   function weightFor(n) {
+    n -= 1e-6; // (poids à virgule additionnés)
     if (n <= 4) return 20;
     if (n <= 17) return 50;
     if (n <= 40) return 100;
     return Math.ceil(n * 2.5) + 30;
   }
+
+  // « Nombre » d'une commande = unités de poids (1 par carte, un peu plus pour une carte vue plus lourde dans
+  // ton panier Cardmarket : line.heavy = son poids, ex. 1,25)
+  // + HI par exemplaire au prix du réglage « envoi suivi dès qu'une carte vaut X € » (la commande doit alors partir en suivi).
+  // Tout s'additionne, donc le reste du calcul ne change pas.
+  const HI = 1000;
+  const unitCode = (price, heavy, S, sealed) => (sealed ? 0 : +heavy > 1 ? +heavy : 1) + (+S.trackFrom > 0 && price >= +S.trackFrom - 0.001 ? HI : 0);
 
   // table = modes d'envoi officiels Cardmarket pour (pays du vendeur -> ton pays) :
   // [{name, tracked, maxValue, maxWeight, price, virtual}]
@@ -65,6 +73,7 @@
   }
   function shipping(n, value, tracked, S, table, fix) {
     fix = +fix || 0;
+    if (n >= HI) { tracked = true; n %= HI; }
     value = Math.round(value * 100) / 100; // 25.000000000000004 € (addition de prix) reste une commande de 25 €
     if (fix > 0) {
       const f = fixedShip(fix, value, tracked || !!S.alwaysTracked, table);
@@ -113,11 +122,11 @@
   // Une « option » pour une carte = une façon de l'acheter : chez UN vendeur, ou répartie chez 2-3 vendeurs
   // (ex. 4 chez A + 3 chez B). Toutes les options sont dans le même calcul : le meilleur panier choisit parmi tout.
   // option = { seller (1er vendeur), sellers:[…], parts:[{seller, units, cost, picked}], cost, units, enough, picked }
-  // port affiché du vendeur (produits scellés) : fx = le plus cher, fxu = exemplaires concernés (pas comptés comme des cartes)
+  // port affiché du vendeur (produits scellés) : fx = le plus cher (ces exemplaires ne comptent pas dans le poids)
   const fxOf = (picked) => picked.reduce((m, o) => Math.max(m, +o.ship || 0), 0);
-  const fxuOf = (picked) => picked.reduce((t, o) => t + (+o.ship > 0 ? (o.take || 1) : 0), 0);
+  const wnOf = (picked) => picked.reduce((t, o) => t + (o.take || 1) * (o._n != null ? o._n : +o.ship > 0 ? 0 : 1), 0); // unités (poids + suivi voulu)
   const mkOpt = (parts, qty) => {
-    parts.forEach((p) => { p.fx = fxOf(p.picked); p.fxu = fxuOf(p.picked); });
+    parts.forEach((p) => { p.fx = fxOf(p.picked); p.wn = wnOf(p.picked); });
     const cost = parts.reduce((t, p) => t + p.cost, 0), units = parts.reduce((t, p) => t + p.units, 0);
     return { seller: parts[0].seller, sellers: parts.map((p) => p.seller), parts, cost, units, enough: units >= qty, picked: parts.flatMap((p) => p.picked), multi: parts.length > 1 };
   };
@@ -174,7 +183,7 @@
     lines.forEach((l) => new Set((l.offers || []).map((o) => o.seller)).forEach((s) => cover.set(s, (cover.get(s) || 0) + 1)));
     const topCover = [...cover].sort((x, y) => y[1] - x[1]).slice(0, 8).map((e) => e[0]);
     const L = lines.map((line) => {
-      const offers = (line.offers || []).filter((o) => o.price != null && o.qty > 0);
+      const offers = (line.offers || []).filter((o) => o.price != null && o.qty > 0).map((o) => ({ ...o, _n: unitCode(o.price, line.heavy, S, +o.ship > 0) }));
       const bySeller = new Map();
       for (const o of offers) {
         const k = o.seller;
@@ -250,13 +259,13 @@
   };
   function makeState(P, S) {
     const agg = new Map(); // seller -> {n (cartes), value, fm (ports affichés)}
-    const add = (seller, units, cost, sign, fx, fxu) => {
+    const add = (seller, wn, cost, sign, fx) => {
       const a = agg.get(seller) || { n: 0, value: 0, fm: null };
-      a.n += sign * (units - (fxu || 0)); a.value += sign * cost;
+      a.n += sign * wn; a.value += sign * cost;
       if (fx > 0) { a.fm = a.fm || new Map(); const c = (a.fm.get(fx) || 0) + sign; if (c > 0) a.fm.set(fx, c); else a.fm.delete(fx); if (!a.fm.size) a.fm = null; }
       if (a.n <= 0 && !a.fm) agg.delete(seller); else agg.set(seller, a);
     };
-    const addOpt = (o, sign) => o.parts.forEach((p) => add(p.seller, p.units, p.cost, sign, p.fx, p.fxu));
+    const addOpt = (o, sign) => o.parts.forEach((p) => add(p.seller, p.wn, p.cost, sign, p.fx));
     const send = (seller, n, value, fx) => shipping(n, value, !!P.sellerTracked.get(seller), S, P.sellerTable.get(seller), fx);
     // coût d'une commande en plus des cartes = port + douane éventuelle + Trustee Service
     const ship = (seller, n, value, fx) => { if (n <= 0 && !(fx > 0)) return 0; const sh = send(seller, n, value, fx); return sh.cost + customs(value, sh.cost, P.sellerCustoms.get(seller)) + trustee(value, sh, P.sellerPro.get(seller)); };
@@ -286,7 +295,7 @@
       const ch = new Map();
       const upd = (p, sg) => {
         const c = ch.get(p.seller) || { n: 0, v: 0, fd: null };
-        c.n += sg * (p.units - (p.fxu || 0)); c.v += sg * p.cost;
+        c.n += sg * p.wn; c.v += sg * p.cost;
         if (p.fx > 0) { c.fd = c.fd || new Map(); c.fd.set(p.fx, (c.fd.get(p.fx) || 0) + sg); }
         ch.set(p.seller, c);
       };
@@ -468,7 +477,7 @@
     const nL = P.L.length, ids = new Map(), names = [];
     const sid = (s) => { let k = ids.get(s); if (k === undefined) { k = names.length; ids.set(s, k); names.push(s); } return k; };
     const act = []; // cartes que l'on peut déplacer (assez d'exemplaires) ; les autres gardent leur choix de départ
-    const cand = [], pre = [], off = [], cap = [], pos = [];
+    const cand = [], pre = [], pw = [], off = [], cap = [], pos = []; // pre / pw : centimes / 64es d'unité cumulés des 1, 2, 3… exemplaires les moins chers
     let tot = 0;
     for (let i = 0; i < nL; i++) {
       const l = P.L[i];
@@ -478,6 +487,7 @@
       cand[i] = Int32Array.from(ss.map(sid));
       cap[i] = Int32Array.from(ss.map((s) => l.copies.get(s).length));
       pre[i] = ss.map((s) => { const a = [0]; let t = 0; for (const c of l.copies.get(s)) { t += Math.round(c.price * 100); a.push(t); } return a; });
+      pw[i] = ss.map((s) => { const a = [0]; let t = 0; for (const c of l.copies.get(s)) { t += Math.round(c.o._n * 64); a.push(t); } return a; });
       off[i] = tot; tot += ss.length;
     }
     if (!act.length) return null;
@@ -489,7 +499,7 @@
 
     // articles qui ne bougent pas (pas assez d'exemplaires, produits scellés) : nombre de cartes, valeur, port affiché
     const n0 = new Int32Array(nS), v0 = new Int32Array(nS), fx0 = new Float64Array(nS);
-    P.L.forEach((l, i) => { if (!isAct[i] && fixedOpt(i)) fixedOpt(i).parts.forEach((p) => { const k = ids.get(p.seller); n0[k] += p.units - (p.fxu || 0); v0[k] += Math.round(p.cost * 100); fx0[k] = Math.max(fx0[k], p.fx || 0); }); });
+    P.L.forEach((l, i) => { if (!isAct[i] && fixedOpt(i)) fixedOpt(i).parts.forEach((p) => { const k = ids.get(p.seller); n0[k] += Math.round(p.wn * 64); v0[k] += Math.round(p.cost * 100); fx0[k] = Math.max(fx0[k], p.fx || 0); }); });
 
     // coût d'une commande : même règle que shipping + customs + trustee, avec une mémoire par (vendeurs du même type, nombre, valeur)
     const types = new Map(), memo = [], typeOf = new Int32Array(nS);
@@ -501,16 +511,16 @@
       if (byR[key] === undefined) { byR[key] = memo.length; memo.push({ s, table, rule, tr, pro, fx: fx0[k] }); }
       typeOf[k] = byR[key];
     });
-    const FB = 19, fMask = (1 << FB) - 1, fV = new Int32Array(1 << FB).fill(-1), fN = new Int32Array(1 << FB), fC = new Int32Array(1 << FB);
+    const FB = 19, fMask = (1 << FB) - 1, fV = new Int32Array(1 << FB).fill(-1), fN = new Int32Array(1 << FB), fT = new Int16Array(1 << FB), fC = new Int32Array(1 << FB);
     // (tableau direct : une case par commande déjà vue, écrasée si une autre tombe au même endroit)
     const fee = (k, n, v) => {
       const ty = typeOf[k];
       if (n <= 0 && !(memo[ty].fx > 0)) return 0;
-      const nt = n * 4096 + ty, h = (Math.imul(v, 0x9E3779B1) ^ Math.imul(nt, 0x85EBCA6B)) >>> (32 - FB) & fMask;
-      if (fV[h] === v && fN[h] === nt) return fC[h];
-      const t = memo[ty], val = v / 100, sh = shipping(n, val, t.tr, S, t.table, t.fx);
+      const h = (Math.imul(v, 0x9E3779B1) ^ Math.imul(n * 31 + ty, 0x85EBCA6B)) >>> (32 - FB) & fMask;
+      if (fV[h] === v && fN[h] === n && fT[h] === ty) return fC[h];
+      const t = memo[ty], val = v / 100, sh = shipping(n / 64, val, t.tr, S, t.table, t.fx);
       const c = Math.round((sh.cost + customs(val, sh.cost, t.rule) + trustee(val, sh, t.pro)) * 100);
-      fV[h] = v; fN[h] = nt; fC[h] = c;
+      fV[h] = v; fN[h] = n; fT[h] = ty; fC[h] = c;
       return c;
     };
 
@@ -526,7 +536,7 @@
     const put = (i, c, k) => { // ajoute k exemplaires (k peut être négatif) de la carte i chez son vendeur de rang c
       const o = off[i] + c, s = cand[i][c], a = X[o], b = a + k, d = pre[i][c][b] - pre[i][c][a];
       cost += d - fee(s, N[s], V[s]);
-      N[s] += k; V[s] += d; X[o] = b;
+      N[s] += pw[i][c][b] - pw[i][c][a]; V[s] += d; X[o] = b;
       cost += fee(s, N[s], V[s]);
       if (!a) used[i].push(c); else if (!b) { const u = used[i]; u[u.indexOf(c)] = u[u.length - 1]; u.pop(); }
       if (log) log.push(i, c, k);
@@ -535,11 +545,12 @@
     const dMove = (i, a, b, k) => { // effet sur le total : k exemplaires de la carte i passent du vendeur a au vendeur b
       const xa = X[off[i] + a], xb = X[off[i] + b], pa = pre[i][a], pb = pre[i][b], sa = cand[i][a], sb = cand[i][b];
       const da = pa[xa - k] - pa[xa], db = pb[xb + k] - pb[xb];
-      return da + db + fee(sa, N[sa] - k, V[sa] + da) - fee(sa, N[sa], V[sa]) + fee(sb, N[sb] + k, V[sb] + db) - fee(sb, N[sb], V[sb]);
+      const wa = pw[i][a][xa - k] - pw[i][a][xa], wb = pw[i][b][xb + k] - pw[i][b][xb];
+      return da + db + fee(sa, N[sa] + wa, V[sa] + da) - fee(sa, N[sa], V[sa]) + fee(sb, N[sb] + wb, V[sb] + db) - fee(sb, N[sb], V[sb]);
     };
     const recount = () => {
       N.set(n0); V.set(v0); cost = 0;
-      for (const i of act) { used[i].length = 0; for (let c = 0; c < cand[i].length; c++) { const x = X[off[i] + c]; if (x) { used[i].push(c); const s = cand[i][c]; N[s] += x; V[s] += pre[i][c][x]; cost += pre[i][c][x]; } } }
+      for (const i of act) { used[i].length = 0; for (let c = 0; c < cand[i].length; c++) { const x = X[off[i] + c]; if (x) { used[i].push(c); const s = cand[i][c]; N[s] += pw[i][c][x]; V[s] += pre[i][c][x]; cost += pre[i][c][x]; } } }
       for (let s = 0; s < nS; s++) cost += fee(s, N[s], V[s]);
     };
     const load = (assign) => {
@@ -816,7 +827,7 @@
         const ord = orders.get(p.seller);
         const opt = { seller: p.seller, cost: p.cost, units: p.units, picked: p.picked, enough: o.enough };
         ord.lines.push({ line: l, opt, missing: o.enough || o.parts.length > 1 ? 0 : l.qty - o.units, part: o.parts.length > 1 });
-        ord.items += p.cost; ord.n += p.units; ord.nc += p.units - (p.fxu || 0); ord.fix = Math.max(ord.fix, p.fx || 0);
+        ord.items += p.cost; ord.n += p.units; ord.nc += p.wn; ord.fix = Math.max(ord.fix, p.fx || 0);
       });
     });
     const orderList = [...orders.values()].map((o) => {
@@ -824,7 +835,7 @@
       const sh = shipping(o.nc, o.items, tracked, S, P.sellerTable.get(o.seller), o.fix);
       const duty = customs(o.items, sh.cost, P.sellerCustoms.get(o.seller));
       const trust = trustee(o.items, sh, P.sellerPro.get(o.seller));
-      return { ...o, tracked, ship: sh.cost, shipName: sh.name, fixed: !!sh.fixed, shipTracked: !!sh.tracked, duty, trust, total: o.items + sh.cost + duty + trust };
+      return { ...o, tracked, trackWish: !tracked && !S.alwaysTracked && o.nc >= HI && o.items <= 25, ship: sh.cost, shipName: sh.name, fixed: !!sh.fixed, shipTracked: !!sh.tracked, duty, trust, total: o.items + sh.cost + duty + trust };
     }).sort((a, b) => b.lines.length - a.lines.length || a.total - b.total);
 
     // Regroupements vérifiés : pour chaque commande, peut-on tout envoyer chez un autre vendeur du panier ? (et pourquoi c'est plus cher)
@@ -837,7 +848,7 @@
         const opts = a.lines.map((x) => x.line.options.find((o) => !o.multi && o.seller === b.seller));
         if (opts.some((o) => !o)) continue;
         const addItems = opts.reduce((t, o) => t + o.cost, 0), addN = opts.reduce((t, o) => t + o.units, 0);
-        const addNc = opts.reduce((t, o) => t + o.units - (o.parts[0].fxu || 0), 0), addFx = opts.reduce((m, o) => Math.max(m, o.parts[0].fx || 0), 0);
+        const addNc = opts.reduce((t, o) => t + o.parts[0].wn, 0), addFx = opts.reduce((m, o) => Math.max(m, o.parts[0].fx || 0), 0);
         const m = orderCost(b.seller, b.nc + addNc, b.items + addItems, Math.max(b.fix, addFx));
         const merged = b.items + addItems + m.sh.cost + m.duty;
         const extra = merged - (a.total + b.total);
@@ -869,7 +880,7 @@
       if (o.multi) return;
       if (!map.has(o.seller)) map.set(o.seller, { seller: o.seller, covered: 0, items: 0, n: 0, nc: 0, fix: 0 });
       const t = map.get(o.seller);
-      t.covered++; t.items += o.cost; t.n += o.units; t.nc += o.units - (o.parts[0].fxu || 0); t.fix = Math.max(t.fix, o.parts[0].fx || 0);
+      t.covered++; t.items += o.cost; t.n += o.units; t.nc += o.parts[0].wn; t.fix = Math.max(t.fix, o.parts[0].fx || 0);
     }));
     return [...map.values()].map((t) => {
       const sh = shipping(t.nc, t.items, !!P.sellerTracked.get(t.seller), S, P.sellerTable.get(t.seller), t.fix);
@@ -902,7 +913,8 @@
           used.set(k, (used.get(k) || 0) + (p.take || 1));
           if (used.get(k) > stock) bad.push(`${l.name || l.id} : ${used.get(k)} exemplaire(s) pris chez ${o.seller} pour ${stock} en stock`);
           items += p.price * (p.take || 1);
-          if (+p.ship > 0) fix = Math.max(fix, +p.ship); else nc += p.take || 1;
+          if (+p.ship > 0) fix = Math.max(fix, +p.ship);
+          nc += (p.take || 1) * unitCode(p.price, l.heavy, S, +p.ship > 0);
         }
         got.set(l.id, (got.get(l.id) || 0) + x.opt.picked.reduce((t, p) => t + (p.take || 1), 0));
       }
@@ -923,7 +935,7 @@
     return bad;
   }
 
-  const api = { DEFAULTS, shipping, customs, trustee, optimize, verify, maxLetterCards, weightFor };
+  const api = { DEFAULTS, shipping, customs, trustee, optimize, verify, maxLetterCards, weightFor, unitCode, HI };
   if (typeof module !== 'undefined') module.exports = api;
   else root.Optimizer = api;
 })(typeof window !== 'undefined' ? window : globalThis);

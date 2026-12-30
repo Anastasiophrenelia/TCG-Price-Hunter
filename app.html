@@ -66,7 +66,7 @@
     <section class="view zoom" id="v-scanned">
       <header class="vh">
         <div><h1>Cartes scannées</h1><p class="muted">Ajoute des cartes depuis Cardmarket (barre sous le titre), coche-les et scanne-les ici.</p></div>
-        <div class="hdrbtns"><button id="exportBtn" class="btn ghost" title="Sauvegarder tes cartes, catégories et réglages dans un fichier">⬇ Exporter</button><button id="liteBtn" class="btn ghost" aria-pressed="false" title="Pour les petits PC sans bonne carte graphique : décor simple, sans animation ni flou. La recherche et le calcul ne changent pas.">🪶 Mode léger</button><button id="deckImport" class="btn ghost" title="Importer un deck depuis un site de decks">📥 Importer un deck</button><button id="importBtn" class="btn ghost" title="Récupérer une sauvegarde (les cartes reviennent non scannées)">⬆ Importer</button><input type="file" id="importFile" accept=".json,application/json" hidden><select id="uiLang" title="Langue de l'extension"></select><button id="calcBtn" class="btn primary">🏆 Calculer le meilleur panier</button></div>
+        <div class="hdrbtns"><button id="exportBtn" class="btn ghost" title="Choisis quoi sauvegarder dans un fichier : cartes, réglages, vendeurs bloqués, ce que l'extension a appris, offres scannées">⬇ Exporter</button><button id="liteBtn" class="btn ghost" aria-pressed="false" title="Pour les petits PC sans bonne carte graphique : décor simple, sans animation ni flou. La recherche et le calcul ne changent pas.">🪶 Mode léger</button><button id="deckImport" class="btn ghost" title="Importer un deck depuis un site de decks">📥 Importer un deck</button><button id="importBtn" class="btn ghost" title="Reprendre une sauvegarde : tu choisis les parties, et si les cartes remplacent ta liste ou s'y ajoutent">⬆ Importer</button><input type="file" id="importFile" accept=".json,application/json" hidden><select id="uiLang" title="Langue de l'extension"></select><button id="calcBtn" class="btn primary">🏆 Calculer le meilleur panier</button></div>
       </header>
       <!-- Langue voulue (pour toutes les cartes) -->
       <div class="langbar">
@@ -97,7 +97,7 @@
           </select></label>
         <label>📦 Livré en <select data-s="myCountry"></select></label>
         <label>Vendeurs <select id="sellerScope"><option value="all">de tous les pays</option><option value="europe">sans frais de douane</option><option value="mine">de mon pays</option><option value="custom">Choisir des pays…</option></select></label>
-        <label class="sw" title="Coché : tu prends toujours une lettre suivie (2,52 €), donc les vendeurs « envoi suivi obligatoire » ne sont plus désavantagés"><input type="checkbox" data-s="alwaysTracked"> Toujours en lettre suivie</label>
+        <span class="trkbox trk" title="Envoi suivi : seulement quand c'est obligatoire, dès qu'une carte de la commande atteint un prix, ou toujours. Pense à choisir l'envoi suivi dans ton panier Cardmarket."><span>📬 Envoi suivi</span> <select class="trk-mode"><option value="min">seulement si obligatoire</option><option value="card">dès qu'une carte vaut…</option><option value="all">toujours</option></select><span class="trk-val" hidden><input type="number" class="trk-from" min="0.01" step="0.5" value="10"> €</span></span>
         <a class="help" href="https://help.cardmarket.com/fr/CardCondition" target="_blank">États des cartes ?</a>
       </div>
       <div id="scanRows" class="rows"></div>
@@ -109,7 +109,7 @@
       <header class="vh">
         <div><h1>Meilleur panier</h1><p class="muted" id="bestSub">Cartes + frais de port, en une ou plusieurs commandes.</p></div>
         <div class="vh-actions">
-          <label class="sw big" title="Coché : tu prends toujours une lettre suivie, les vendeurs « envoi suivi obligatoire » ne sont plus désavantagés"><input type="checkbox" data-s="alwaysTracked"> Toujours en lettre suivie</label>
+          <span class="trkbox big trk" title="Envoi suivi : seulement quand c'est obligatoire, dès qu'une carte de la commande atteint un prix, ou toujours. Pense à choisir l'envoi suivi dans ton panier Cardmarket."><span>📬 Envoi suivi</span> <select class="trk-mode"><option value="min">seulement si obligatoire</option><option value="card">dès qu'une carte vaut…</option><option value="all">toujours</option></select><span class="trk-val" hidden><input type="number" class="trk-from" min="0.01" step="0.5" value="10"> €</span></span>
           <button id="recalcBtn" class="btn ghost">↻ Recalculer</button>
           <button id="stockBtn" class="btn ghost" title="Lance le Shopping Wizard de Cardmarket pour trouver plus de vendeurs, fouille leurs stocks, puis recalcule le meilleur panier (2 à 5 minutes)">🔎 Vérifier chez les vendeurs</button>
         </div>
@@ -153,7 +153,7 @@
 
           <h3 style="margin-top:18px">📦 Frais de port</h3>
           <div class="note" id="letterInfo"></div>
-          <label class="check"><input type="checkbox" data-s="alwaysTracked"> Toujours en envoi suivi <i class="muted">(sinon : le moins cher, et suivi seulement quand c'est obligatoire)</i></label>
+          <span class="field trk" title="Envoi suivi : seulement quand c'est obligatoire, dès qu'une carte de la commande atteint un prix, ou toujours. Pense à choisir l'envoi suivi dans ton panier Cardmarket."><span>📬 Envoi suivi</span> <select class="trk-mode"><option value="min">seulement si obligatoire</option><option value="card">dès qu'une carte vaut…</option><option value="all">toujours</option></select><span class="trk-val" hidden><input type="number" class="trk-from" min="0.01" step="0.5" value="10"> €</span></span>
           <label class="check"><input type="checkbox" data-s="customs"> Compter la douane et la TVA à l'import <i class="muted">(vendeurs hors de ta zone douanière, ex. Royaume-Uni ↔ UE : TVA de ton pays + droit de 3 € par colis jusqu'à 150 €, sinon ~10 € de dédouanement — estimation)</i></label>
           <a class="help" href="https://help.cardmarket.com/fr/ShippingCosts" target="_blank">Voir les frais de port sur l'aide Cardmarket</a>
           <details class="manual">
@@ -188,6 +188,8 @@
           <div id="blockedList" class="chips"></div>
           <h3 style="margin-top:18px">📦 Vendeurs « envoi suivi seulement » vus dans ton panier <span class="muted" id="nShipSeen"></span></h3>
           <div id="shipSeenList" class="chips"></div>
+          <h3 style="margin-top:18px">⚖ Cartes plus lourdes vues dans ton panier <span class="muted" id="nHeavy"></span></h3>
+          <div id="heavyList" class="chips"></div>
           <div class="field"><span>Offres ignorées <i id="nIgnored"></i></span><button class="btn ghost sm" id="resetIgnored">Tout réafficher</button></div>
         </div>
       </div>
